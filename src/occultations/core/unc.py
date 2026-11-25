@@ -54,19 +54,25 @@ def star_unc(star_id, epoch, method="DR3"):
       pass
     
 # Function to propagate the covariance matrix of both the object ephemerides and the star position into the event ephemerides
-def occ_unc(body_cov, star_cov):
+def occ_unc(body_cov, star_cov, d0):
   
-  # The covariance matrix of the event corresponds to the difference between the covariance matrices of the object ephemerides and the star position
-  coef = np.array([[1, 0, -1, 0],
-                   [0, 1, 0, -1]])
+  # To verify the existence of an occultation event, the difference between the positions of the object and the star, in the local tangent plane, must be equal or less than the diameter of the object. Thus, the operation corresponds to: 
   
-  # As the position of the star does not depend on the position of the object and viceversa, the previous matrix must multiply a diagonal matrix whose diagonal corresponds to the covariance matrix elements of both the object ephemerides and the star position
-  event_cov = np.zeros((4,4))
-  event_cov[0:2, 0:2] = body_cov
-  event_cov[2:4, 2:4] = star_cov
+  # F(a_o, d_o, a_s, d_s) = [(a_o - a_s)*cos(d_0), d_o - d_s]. Where d_0 is the reference declination, a_o and d_o are the coordinates of the occulting object and, a_s and d_s are the coordinates of the occulted star. 
   
-  # The occultation covariance matrix is therefore the matricial multiplication of the coeficients (representing the difference), the diagonal matrix from above and the transposed coeficient matrix from above
-  return coef @ event_cov @ coef.T
+  # Computing the jacobian through partial derivatives of the operation based on each variable yields the following coeficient matrix (2 x 4, for 2 components and 4 variables). 
+  # First row: Right Ascension. Second row: Declination. 
+  # The columns follow the a_o, d_o, a_s and d_s order. 
+  J = np.array([[np.cos(d0), 0, -np.cos(d0),  0],
+                [         0, 1,           0, -1]])
+  
+  # The covariance matrix of all the variables corresponds to a diagonal 4x4 matrix with the object covariance matrix and the star covariance matrix in its diagonal (this is consistent with the variable order used when computing the jacobian: a_o, d_o, a_s, d_s). The rest of values are zero, as the position of the object does not affect the position of the star and viceversa.
+  var_cov = np.zeros((4,4))
+  var_cov[0:2, 0:2] = body_cov
+  var_cov[2:4, 2:4] = star_cov
+  
+  # The propagation of uncertainty with the covariance method therefore states that the covariance matrix of the result from the operation is equal to the matricial multiplication between the jacobian matrix, the variable covariance matrix and the transposed jacobian matrix: C_F = J*C*J^T. This should yield a 2x2 matrix, representing the variance of each component and the covariance between components.
+  return J @ var_cov @ J.T
   
 def event_unc(occ_cov):
   pass
