@@ -379,6 +379,9 @@ def star_unc(star_id, epoch, method="DR3"):
       # Extract errors from the star object
       errors_dict = star.errors.copy()
       
+      # Extract the reference declination for the current local tangent plane
+      d0 = star.dec.value
+      
       # Fix and convert error units
       errors_dict = _star_unit_fix(errors_dict)
       
@@ -420,7 +423,7 @@ def star_unc(star_id, epoch, method="DR3"):
       star_pos_cov *= rad_to_mas**2
       
       # Return the stellar position covariance matrix propagated to the events epoch
-      return star_pos_cov
+      return star_pos_cov, d0
     
     # Currently, gaia dr4 is not available
     case "DR4":
@@ -431,13 +434,13 @@ def occ_unc(body_cov, star_cov, d0):
   
   # To verify the existence of an occultation event, the difference between the positions of the object and the star, in the local tangent plane, must be equal or less than the diameter of the object. Thus, the operation corresponds to: 
   
-  # F(a_o, d_o, a_s, d_s) = [(a_o - a_s)*cos(d_0), d_o - d_s]. Where d_0 is the reference declination, a_o and d_o are the coordinates of the occulting object and, a_s and d_s are the coordinates of the occulted star. 
+  # F(a_o, d_o, a_s, d_s) = [a_o*cos(d_0) - a_s, d_o - d_s]. Where d_0 is the reference declination, a_o and d_o are the coordinates of the occulting object and, a_s and d_s are the coordinates of the occulted star (the star is already in the local tangent plane, that is why it is not multiplying a cosine)
   
   # Computing the jacobian through partial derivatives of the operation based on each variable yields the following coeficient matrix (2 x 4, for 2 components and 4 variables). 
   # First row: Right Ascension. Second row: Declination. 
   # The columns follow the a_o, d_o, a_s and d_s order. 
-  J = np.array([[np.cos(d0), 0, -np.cos(d0),  0],
-                [         0, 1,           0, -1]])
+  J = np.array([[np.cos(d0), 0, -1,  0],
+                [         0, 1,  0, -1]])
   
   # The covariance matrix of all the variables corresponds to a diagonal 4x4 matrix with the object covariance matrix and the star covariance matrix in its diagonal (this is consistent with the variable order used when computing the jacobian: a_o, d_o, a_s, d_s). The rest of values are zero, as the position of the object does not affect the position of the star and viceversa.
   var_cov = np.zeros((4,4))
