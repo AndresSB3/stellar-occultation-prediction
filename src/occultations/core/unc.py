@@ -1,10 +1,11 @@
 import numpy as np
-import pandas as pd
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 from sora.star import Star
 from sora.star.catalog import gaiadr3
+
+from occultations.core.eph import get_eph
 
 
 # Function to compute the covariance matrix of the object ephemerides from JPL Horizons
@@ -450,5 +451,24 @@ def occ_unc(body_cov, star_cov, d0):
   # The propagation of uncertainty with the covariance method therefore states that the covariance matrix of the result from the operation is equal to the matricial multiplication between the jacobian matrix, the variable covariance matrix and the transposed jacobian matrix: C_F = J*C*J^T. This should yield a 2x2 matrix, representing the variance of each component and the covariance between components.
   return J @ var_cov @ J.T
   
-def event_unc(occ_cov):
-  pass
+# Main function to compute the uncertainty of a stellar occultation event prediction
+def get_unc(body_id, star_id, epoch_occ, database, observer):
+  
+  # Get ephemerides in the event epoch to extract the body uncertainty
+  body_eph_occ = get_eph(body_id, epoch_occ, database, observer)
+  
+  # Extract covariance matrix from the object ephemerides
+  if "JPL" in database:
+    body_cov = jpl_unc(body_eph_occ, method="cov")
+  elif "MPC" in database:
+    body_cov = mpc_unc(body_eph_occ, methodo="cov")
+  else:
+    raise ValueError("The database must be JPL for Horizons or MPC for MPES.")
+  
+  # Extract covariance matrix and declination reference from the stellar position
+  star_cov, d0 = star_unc(star_id, epoch_occ, method="DR3")
+  
+  # Compute event covariance matrix
+  occ_cov = occ_unc(body_cov, star_cov, d0)
+  
+  return occ_cov
