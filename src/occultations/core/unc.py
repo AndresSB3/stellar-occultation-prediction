@@ -375,7 +375,7 @@ def star_unc(star_id, epoch, method="DR3"):
     case "DR3":
       
       # Instantiate the Star object using the star_id and the epoch of the event (nomad=False to prevent any errors)
-      star = Star(code=star_id, epoch=epoch)
+      star = Star(code=star_id, epoch=epoch, nomad=False)
       
       # Extract errors from the star object
       errors_dict = star.errors.copy()
@@ -450,12 +450,63 @@ def occ_unc(body_cov, star_cov, d0):
   
   # The propagation of uncertainty with the covariance method therefore states that the covariance matrix of the result from the operation is equal to the matricial multiplication between the jacobian matrix, the variable covariance matrix and the transposed jacobian matrix: C_F = J*C*J^T. This should yield a 2x2 matrix, representing the variance of each component and the covariance between components.
   return J @ var_cov @ J.T
+
+# Function to compute the along-track and cross-track uncertainty
+def get_along_cross_unc(pred_row, occ_cov, d0):
+  
+  # Extract star and body positions, distance from Earth to body, and shadow velocity magnitude from topocentric prediction row
+  star_pos = pred_row['ICRS Star Coord at Epoch']
+  body_pos = pred_row['Geocentric Object Position']
+  body_distance = (pred_row['Dist'] * u.au).to(u.km)
+  shadow_velocity = pred_row['Vel'] * u.km / u.s
+  
+  # Compute the difference in position of the body and star using the J2016 star position as reference (just like with the uncertainties)
+  delta_ra = (body_pos.ra - star_pos.ra).wrap_at(180 * u.deg) * np.cos(d0)
+  delta_ra = (body_pos.ra - star_pos.ra) * np.cos(d0)
+  delta_dec = body_pos.dec - star_pos.dec
+
+  # Build the tca unitary vector using the previous two differences
+  magnitude = np.sqrt(delta_ra.mas ** 2 + delta_dec.mas ** 2)
+  if magnitude < 1e-10:
+    raise ValueError("The TCA vector is undefined or numerically unstable.")
+  tca_vec = np.array([delta_ra.mas, delta_dec.mas]) / magnitude
+
+  # The tca unitary vector is perpendicular to the trajectory of the shadow's object, thus, to get the shadow vector we just have to find a perpendicular vector to this one
+  shadow_vec = np.array([delta_dec.mas, -delta_ra.mas]) / magnitude
+
+  # Build the rotation matrix
+  R = np.vstack((shadow_vec, tca_vec))
+
+  # Rotate the reference frame of the covariance matrix to match the shadow trajectory
+  shadow_cov = R @ occ_cov @ R.T
+
+  # Extract the variances and compute the standard deviations. Convert to radians
+  shadow_sigma = (np.sqrt(shadow_cov[0,0]) * u.mas).to(u.rad)
+  tca_sigma = (np.sqrt(shadow_cov[1,1]) * u.mas).to(u.rad)
+
+  # Convert sigmas to distance using the distance from Earth to the object (for small radian angles tan(theta) = theta)
+  cross_track = (np.tan(tca_sigma) * body_distance).to(u.km)
+  shadow_sigma_distance = (np.tan(shadow_sigma) * body_distance).to(u.km)
+
+  # Convert the shadow sigma distance into time using the shadow velocity magnitude from the topocentric table
+  along_track = np.abs((shadow_sigma_distance / shadow_velocity).to(u.s))
+  
+  return cross_track, along_track
   
 # Main function to compute the uncertainty of a stellar occultation event prediction
-def get_unc(body_id, star_id, epoch_occ, database, observer):
+def get_unc(body_id, pred_row, database, observer):
+  
+  # Extract star id and tca epoch from topocentric prediction row
+  star_id = pred_row['GaiaDR3 Source ID']
+  epoch_occ = pred_row['Epoch']
   
   # Get ephemerides in the event epoch to extract the body uncertainty
-  body_eph_occ = get_eph(body_id, epoch_occ, database, observer)
+  body_eph_occ = get_eph(
+    body=body_id, 
+    epoch=[epoch_occ.value], 
+    database=database, 
+    obs_id=observer
+  )
   
   # Extract covariance matrix from the object ephemerides
   if "JPL" in database:
@@ -471,4 +522,7 @@ def get_unc(body_id, star_id, epoch_occ, database, observer):
   # Compute event covariance matrix
   occ_cov = occ_unc(body_cov, star_cov, d0)
   
-  return occ_cov
+  # Compute cross-track and along-track uncertainty
+  cross, along = get_along_cross_unc(pred_row, occ_cov, d0)
+  
+  return cross, along
