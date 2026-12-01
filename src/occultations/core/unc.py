@@ -462,7 +462,6 @@ def get_along_cross_unc(pred_row, occ_cov, d0):
   
   # Compute the difference in position of the body and star using the J2016 star position as reference (just like with the uncertainties)
   delta_ra = (body_pos.ra - star_pos.ra).wrap_at(180 * u.deg) * np.cos(d0)
-  delta_ra = (body_pos.ra - star_pos.ra) * np.cos(d0)
   delta_dec = body_pos.dec - star_pos.dec
 
   # Build the tca unitary vector using the previous two differences
@@ -480,12 +479,11 @@ def get_along_cross_unc(pred_row, occ_cov, d0):
   # Rotate the reference frame of the covariance matrix to match the shadow trajectory
   shadow_cov = R @ occ_cov @ R.T
 
-  # Extract the variances and compute the standard deviations. Convert to radians
+  # Extract the variances and compute the standard deviations. Convert to radians for the shadow sigma to get the along track uncertainty
   shadow_sigma = (np.sqrt(shadow_cov[0,0]) * u.mas).to(u.rad)
-  tca_sigma = (np.sqrt(shadow_cov[1,1]) * u.mas).to(u.rad)
+  cross_track = np.sqrt(shadow_cov[1,1]) * u.mas
 
-  # Convert sigmas to distance using the distance from Earth to the object (for small radian angles tan(theta) = theta)
-  cross_track = (np.tan(tca_sigma) * body_distance).to(u.km)
+  # Convert shadow sigma to distance using the distance from Earth to the object
   shadow_sigma_distance = (np.tan(shadow_sigma) * body_distance).to(u.km)
 
   # Convert the shadow sigma distance into time using the shadow velocity magnitude from the topocentric table
