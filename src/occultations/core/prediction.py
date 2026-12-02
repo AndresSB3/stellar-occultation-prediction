@@ -12,9 +12,17 @@ from occultations.core.ephem_table import EphemTable
 
 # Function to compute prediction step based on object size and distance
 def estimate_prediction_step(eph, radius, safety=0.5):
+  
+  # Radius must not be negative
+  if radius < 0:
+    raise ValueError("Radius must be non-negative.")
 
   # Extract ephemeris dates
   times = Time(eph.table['time'].value, format='jd')
+  
+  # Validate number of ephemeris dates
+  if len(times) < 2:
+    raise ValueError("Ephemerides must have more than one date.")
 
   # Get positions in ephemeris dates as a skycoord object
   positions = eph.get_position(time=times)
@@ -37,6 +45,18 @@ def estimate_prediction_step(eph, radius, safety=0.5):
   
   # Compute distance in kilometers
   distance = eph.table['distance'].quantity.to_value(u.km)
+  
+  # Validate distance values
+  if not np.all(np.isfinite(distance)):
+    raise ValueError("Invalid distance values.")
+
+  # Distance must be positive
+  if np.any(distance <= 0):
+    raise ValueError("Distance must be positive.")
+
+  # Radius cannot exceed distance
+  if np.any(radius > distance):
+    raise ValueError("Radius cannot exceed distance.")
 
   # Convert radius to angular radius using the distance
   angular_radius = np.arcsin(np.clip(radius / distance, 0, 1))
@@ -172,8 +192,16 @@ def get_geocentric_prediction(body_id, event_row, diameter, settings, verbose=Fa
     "step": "1m",
     "Number": 1000
   }
-  geo_eph = get_eph(body_id, geo_epoch_range, settings['database'], verbose=verbose)
-  geo_eph_table = EphemTable(geo_eph, name=body_id)
+  geo_eph = get_eph(
+    body=body_id, 
+    epoch=geo_epoch_range, 
+    database=settings['database'], 
+    verbose=verbose
+  )
+  geo_eph_table = EphemTable(
+    table=geo_eph, 
+    name=body_id
+  )
   
   # Estimate derivative prediction args
   radius, sigma, start, stop, divs, reference_center, step = estimate_prediction_args(
@@ -197,9 +225,19 @@ def get_geocentric_prediction(body_id, event_row, diameter, settings, verbose=Fa
   )
   
   # Extract prediction row corresponding to the topocentric prediction using the star id
+  
+  # Default None value
+  geo_event_row = None
+  
+  # Try to find the event
   for geo_pred_row in geo_pred:
     if geo_pred_row['GaiaDR3 Source ID'] == star_id:
       geo_event_row = geo_pred_row
-      
+      break
+  
+  # Fallback in case of None
+  if geo_event_row is None:
+    raise ValueError(f"Could not find geocentric prediction for star {star_id}.")
+  
   # Return prediction row
   return geo_event_row

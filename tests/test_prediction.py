@@ -7,11 +7,12 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
 from astropy.time import Time
-from sora.prediction.table import PredictionTable, PredictRow
+from sora.prediction.table import PredictionTable
 
 from occultations.core.prediction import (
   estimate_prediction_args,
   estimate_prediction_step,
+  get_geocentric_prediction,
   get_topocentric_predictions,
 )
 
@@ -84,7 +85,7 @@ def test_radius_computation(diameter, expected_radius, expected_error):
       
     # Case no error
     else:
-      estimate_prediction_args(
+      radius, _, _, _, _, _, _ = estimate_prediction_args(
         diameter=diameter,
         epoch=args["epoch"],
         obs=args["obs"],
@@ -99,6 +100,9 @@ def test_radius_computation(diameter, expected_radius, expected_error):
         eph=args["eph"],
         radius=expected_radius
       )
+      
+      # The return value must be the expected radius
+      assert radius == expected_radius
 
 # Test start, stop, and divs computation (also sigma, which is always 3)
 @pytest.mark.parametrize(
@@ -316,23 +320,49 @@ def test_observer_instantiation(observer, expected_obs, is_code, expected_error)
       assert sigma == 3
       
       # Step function must be called once
-      mock_step.assert_called_once()
+      mock_step.assert_called_once_with(
+        eph=args["eph"],
+        radius=args["diameter"] / 2
+      )
 
 
 # Test step computation function
 
+
 # Helper function to create a fake ephemeris
-def create_fake_ephemeris(ra, distance):
+def create_fake_ephemeris(ra, distance, dec=None):
+
+  # Convert inputs to arrays
+  ra = np.asarray(ra, dtype=float)
+
+  # Default declination
+  if dec is None:
+    dec = np.zeros(len(ra))
+
+  dec = np.asarray(dec, dtype=float)
+
+  # Convert invalid distances to NaN
+  distance = [
+    np.nan if value is None else value
+    for value in distance
+  ]
+
+  distance = np.asarray(distance, dtype=float)
 
   # Create ephemeris table
   table = Table()
-  table['time'] = np.array([2460676, 2460677, 2460678]) * u.d
-  table['distance'] = np.array(distance) * u.km
+
+  # Create dates according to the number of positions
+  table['time'] = (
+    np.arange(len(ra)) + 2460676
+  ) * u.d
+
+  table['distance'] = distance * u.km
 
   # Create sky coordinates
   positions = SkyCoord(
-    ra=np.array(ra) * u.deg,
-    dec=np.zeros(len(ra)) * u.deg,
+    ra=ra * u.deg,
+    dec=dec * u.deg,
     frame='icrs'
   )
 
@@ -372,7 +402,6 @@ def test_prediction_step_computation():
 
   assert step == pytest.approx(expected_step)
 
-
 # Test maximum angular velocity is used
 def test_prediction_step_max_angular_velocity():
 
@@ -380,22 +409,17 @@ def test_prediction_step_max_angular_velocity():
   eph = create_fake_ephemeris(
     ra=[0, 1, 3],
     distance=[1000, 1000, 1000]
-  )
-  
+  )  
   args = make_pred_args(eph=eph)
   radius = 1
-
   step = estimate_prediction_step(eph, radius)
 
   # Maximum angular velocity: 2 degrees per day
   angular_velocity = np.deg2rad(2) / 86400
-
   angular_radius = np.arcsin(radius / 1000)
-
   expected_step = args['safety'] * 2 * angular_radius / angular_velocity
 
   assert step == pytest.approx(expected_step)
-
 
 # Test minimum angular radius is used
 def test_prediction_step_minimum_angular_radius():
@@ -405,73 +429,454 @@ def test_prediction_step_minimum_angular_radius():
     ra=[0, 1, 2],
     distance=[1000, 2000, 3000]
   )
-
   args = make_pred_args(eph=eph)
   radius = 1
-
   step = estimate_prediction_step(eph, radius)
 
   # Minimum angular radius corresponds to maximum distance
   angular_radius = np.arcsin(radius / 3000)
-
   angular_velocity = np.deg2rad(1) / 86400
-
   expected_step = args['safety'] * 2 * angular_radius / angular_velocity
 
   assert step == pytest.approx(expected_step)
 
-
 # Test safety parameter
-@pytest.mark.parametrize(
-  "safety",
-  [
-    0.25,
-    0.5,
-    1.0
-  ]
-)
+@pytest.mark.parametrize("safety",[0.25, 0.5, 1.0])
 def test_prediction_step_safety(safety):
-
   eph = create_fake_ephemeris(
     ra=[0, 1, 2],
     distance=[1000, 1000, 1000]
   )
   radius = 1
-
   step = estimate_prediction_step(eph, radius, safety)
-
   angular_velocity = np.deg2rad(1) / 86400
   angular_radius = np.arcsin(radius / 1000)
-
   expected_step = safety * 2 * angular_radius / angular_velocity
 
   assert step == pytest.approx(expected_step)
 
-
 # Test zero angular velocity
 def test_prediction_step_zero_angular_velocity():
-
   eph = create_fake_ephemeris(
     ra=[10, 10, 10],
     distance=[1000, 1000, 1000]
   )
-
-  with pytest.raises(
-    ValueError,
-    match="zero angular velocity"
-  ):
+  with pytest.raises(ValueError, match="zero angular velocity"):
     estimate_prediction_step(eph, radius=1)
     
+# Test step with different values for radius
+@pytest.mark.parametrize(
+  "radius, expected_error, expected_step",
+  [
+    (-1, ValueError, None),
+    (0, None, 0)
+  ]
+)
+def test_prediction_step_different_radius(radius, expected_error, expected_step):
+  eph = create_fake_ephemeris(
+    ra=[0, 1, 2],
+    distance=[1000, 1000, 1000]
+  )
+  if expected_error is not None:
+    with pytest.raises(ValueError):
+      estimate_prediction_step(eph, radius=radius)
+  else:
+    step = estimate_prediction_step(eph, radius=radius)
+    assert step == expected_step
+
+# Test step with different values for distance
+@pytest.mark.parametrize(
+  "distance, error_msg, radius",
+  [
+    ([-1, 1000, 1000], "Distance must be positive.", 1),
+    ([0, 1000, 1000], "Distance must be positive.", 1),
+    ([-1, -1, 1000], "Distance must be positive.", 1),
+    ([0, 0, 1000], "Distance must be positive.", 1),
+    ([50, 50, 50], "Radius cannot exceed distance.", 100),
+    ([50, 100, 100], "Radius cannot exceed distance.", 100),
+    ([None, 100, 100], "Invalid distance values.", 1),
+    ([np.nan, 100, 100], "Invalid distance values.", 1),
+    ([np.inf, 100, 100], "Invalid distance values.", 1)
+  ]
+)
+def test_prediction_step_different_distances(distance, error_msg, radius):
+  eph = create_fake_ephemeris(
+    ra=[0, 1, 2],
+    distance=distance
+  )
+  with pytest.raises(ValueError, match=error_msg):
+    estimate_prediction_step(eph=eph, radius=radius)
+
+# Test step with eph of 1 or 0 epochs
+@pytest.mark.parametrize(
+  "ra, distance, error_msg",
+  [
+    ([], [], "Ephemerides must have more than one date."),
+    ([1], [10], "Ephemerides must have more than one date.")
+  ]
+)
+def test_prediction_step_invalid_epochs(ra, distance, error_msg):
+  eph = create_fake_ephemeris(
+    ra=ra,
+    distance=distance
+  )
+  with pytest.raises(ValueError, match=error_msg):
+    estimate_prediction_step(eph=eph, radius=1)
+
+# helper function to run get_topocentric_predictions with mocks
+def topo_preds_with_mocks(args=None, verbose=False):
+  if args is None:
+    args = make_pred_args()
+  with (
+    patch(
+      "occultations.core.prediction.estimate_prediction_args",
+      return_value=(
+        "fake_radius", 
+        "fake_sigma", 
+        "fake_start",
+        "fake_stop",
+        "fake_divs",
+        "fake_reference_center",
+        "fake_step",
+      )
+    ) as mock_args,
+    patch(
+      "occultations.core.prediction.prediction",
+      return_value="fake_prediction"
+    ) as mock_pred,
+  ):
+    pred = get_topocentric_predictions(
+      eph=args['eph'],
+      epoch=args['epoch'],
+      obs=args['obs'],
+      diameter=args['diameter'],
+      limit_magnitude=args['lim_mag'],
+      verbose=verbose
+    )
+  return {
+    "args": mock_args,
+    "pred": mock_pred,
+    "pred_table": pred
+  }
+    
+# Test topocentric prediction data management
+def test_get_topocentric_predictions():
+  args = make_pred_args()
+  mocks = topo_preds_with_mocks()
+  
+  # We expect the correct arguments
+  mocks['args'].assert_called_once_with(
+    diameter=args['diameter'],
+    epoch=args['epoch'],
+    obs=args['obs'],
+    eph=args['eph']
+  )
+  mocks['pred'].assert_called_once_with(
+    time_beg="fake_start",
+    time_end="fake_stop",
+    ephem=args["eph"],
+    reference_center="fake_reference_center",
+    radius="fake_radius",
+    mag_lim=args["lim_mag"],
+    divs="fake_divs",
+    step="fake_step",
+    sigma="fake_sigma",
+    verbose=False
+  )
+  
+  # The return must the return of the prediction function
+  assert mocks['pred_table'] == "fake_prediction"
+  
 # Helper function to create a fake prediction table and row
-def create_fake_preds():
+def create_fake_preds(ids=None, times=None):
+  
+  if not isinstance(ids, np.ndarray) and ids is None:
+    ids = np.array(['123456', '654321', '09876'])
+  
+  if not isinstance(times, np.ndarray) and times is None:
+    times = np.array([Time("2026-03-16"), Time("2026-11-10"), Time("2026-05-12")])
 
   # Create prediction table
   table = PredictionTable()
-  table['GaiaDR3 Source ID'] = np.array(['123456', '654321', '09876'])
-  table['Epoch'] = np.array([Time("2026-03-16"), Time("2026-11-10"), Time("2026-05-12")])
+  table['GaiaDR3 Source ID'] = ids
+  table['Epoch'] = times
   
   # Get a row
-  row = table[0]
+  row = table[1]
   
   # Return both the row and the table
   return table, row
+
+# Helper function to run get_geocentric_predictions with mocks
+def geo_preds_with_mocks(body_id="Ceres", event_row=None, pred_table=None, diameter=10, settings=None, verbose=False):
+  
+  # Default event row and settings for testing
+  if event_row is None and pred_table is None:
+    pred_table, event_row = create_fake_preds()
+  elif event_row is None:
+    _, event_row = create_fake_preds()
+  elif pred_table is None:
+    pred_table, _ = create_fake_preds()
+    
+  if settings is None:
+    settings = {
+      "database": "fake_database",
+      "limit_magnitude": "fake_limit_magnitude"
+    }
+  
+  # Run function with mocks
+  with (
+    patch(
+      "occultations.core.prediction.get_eph",
+      return_value="fake_eph"
+    ) as mock_eph,
+    patch(
+      "occultations.core.prediction.EphemTable",
+      return_value="fake_ephem_table"
+    ) as mock_ephem_table,
+    patch(
+      "occultations.core.prediction.estimate_prediction_args",
+      return_value=(
+        "fake_radius",
+        "fake_sigma",
+        "fake_start",
+        "fake_stop",
+        "fake_divs",
+        "fake_obs",
+        "fake_step",
+      )
+    ) as mock_args,
+    patch(
+      "occultations.core.prediction.prediction",
+      return_value=pred_table
+    ) as mock_pred
+  ):
+    return_row = get_geocentric_prediction(
+      body_id=body_id,
+      event_row=event_row,
+      diameter=diameter,
+      settings=settings,
+      verbose=verbose
+    )
+  
+  return {
+    "eph": mock_eph,
+    "ephem_table": mock_ephem_table,
+    "args": mock_args,
+    "pred": mock_pred,
+    "return": return_row
+  }
+
+# Function to test the correct identification of the event in a prediction table based on the star id
+def test_correct_geocentric_event_extraction():
+  
+  # Get expected row
+  _, row = create_fake_preds()
+  
+  # Run geocentric prediction with mocks
+  mocks = geo_preds_with_mocks()
+  
+  # get_eph must be called once with the expected args
+  mocks['eph'].assert_called_once_with(
+    body="Ceres",
+    epoch=ANY,
+    database="fake_database",
+    verbose=False
+  )
+  
+  # EphemTable must be called once as well
+  mocks['ephem_table'].assert_called_once_with(
+    table="fake_eph",
+    name="Ceres"
+  )
+  
+  # estimate_prediction_args as well
+  mocks['args'].assert_called_once_with(
+    diameter=10,
+    epoch=ANY,
+    eph="fake_ephem_table"
+  )
+  
+  # Same for prediction
+  mocks['pred'].assert_called_once_with(
+    time_beg="fake_start",
+    time_end="fake_stop",
+    ephem="fake_ephem_table",
+    reference_center="fake_obs",
+    radius="fake_radius",
+    mag_lim="fake_limit_magnitude",
+    divs="fake_divs",
+    step="fake_step",
+    sigma="fake_sigma",
+    verbose=False
+  )
+  
+  # The return must be the correct row
+  assert mocks['return'] == row
+  
+# Function to test the correct small epoch range
+def test_geo_epoch_range_generation():
+  
+  # Build the expected epoch
+  expected_epoch = {
+    "start": str(Time("2026-11-10") - '0.1d'),
+    "stop": str(Time("2026-11-10") + '0.1d'),
+    "step": "1m",
+    "Number": 1000
+  }
+  
+  # Run with mocks
+  mocks = geo_preds_with_mocks()
+  
+  # The mocked functions must receive the expected epoch
+  mocks['eph'].assert_called_once_with(
+    body=ANY,
+    epoch=expected_epoch,
+    database=ANY,
+    verbose=ANY
+  )
+  mocks['args'].assert_called_once_with(
+    diameter=ANY,
+    epoch=expected_epoch,
+    eph="fake_ephem_table"
+  )
+  
+  # The rest must be called once
+  mocks['ephem_table'].assert_called_once()
+  mocks['pred'].assert_called_once()
+  
+# Test error when the prediction table has no row with the specified star id
+def test_no_event_for_star_id():
+  
+  # Create a row with a star id that is not in the default table
+  ids = np.array(['09876', '333333', '123456'])
+  _, event_row = create_fake_preds(ids=ids)
+  
+  # We expect an error as the star id from row is not in the prediction table
+  with pytest.raises(ValueError, match="Could not find geocentric prediction"):
+    mocks = geo_preds_with_mocks(event_row=event_row)
+    
+    # The mocked function must be called once as the error is later
+    mocks['eph'].assert_called_once()
+    mocks['ephem_table'].assert_called_once()
+    mocks['args'].assert_called_once()
+    mocks['pred'].assert_called_once()
+    
+# Test event extraction with multiple events with the same star id
+def test_multiple_same_star_id():
+  
+  # Create a table with repeated star id
+  ids = np.array(['654321', '654321', '12499878'])
+  event_table, _ = create_fake_preds(ids=ids)
+  
+  # We expect the first event to be the one extracted
+  mocks = geo_preds_with_mocks(pred_table=event_table)
+  assert mocks['return'] == event_table[0]
+  
+
+# Test verbose argument propagation in topocentric predictions
+def test_get_topocentric_predictions_verbose():
+  args = make_pred_args()
+  mocks = topo_preds_with_mocks(
+    args=args,
+    verbose=True
+  )
+  mocks['pred'].assert_called_once_with(
+    time_beg="fake_start",
+    time_end="fake_stop",
+    ephem=args["eph"],
+    reference_center="fake_reference_center",
+    radius="fake_radius",
+    mag_lim=args["lim_mag"],
+    divs="fake_divs",
+    step="fake_step",
+    sigma="fake_sigma",
+    verbose=True
+  )
+  
+
+# Test error propagation from argument estimation
+def test_get_topocentric_predictions_argument_error():
+  args = make_pred_args()
+  with (
+    patch(
+      "occultations.core.prediction.estimate_prediction_args",
+      side_effect=ValueError("Invalid arguments.")
+    ) as mock_args,
+    patch(
+      "occultations.core.prediction.prediction"
+    ) as mock_pred,pytest.raises(
+      ValueError,
+      match="Invalid arguments."
+    )
+  ):
+    get_topocentric_predictions(
+      eph=args['eph'],
+      epoch=args['epoch'],
+      obs=args['obs'],
+      diameter=args['diameter'],
+      limit_magnitude=args['lim_mag']
+    )
+  mock_args.assert_called_once()
+  mock_pred.assert_not_called()
+
+
+# Test angular velocity when motion is only in declination
+def test_prediction_step_declination_motion():
+  eph = create_fake_ephemeris(
+    ra=[10, 10, 10],
+    dec=[0, 1, 3],
+    distance=[1000, 1000, 1000]
+  )
+  radius = 1
+  step = estimate_prediction_step(
+    eph=eph,
+    radius=radius
+  )
+
+  # Maximum angular velocity: 2 degrees per day
+  angular_velocity = np.deg2rad(2) / 86400
+  angular_radius = np.arcsin(radius / 1000)
+  expected_step = (
+    0.5 * 2 * angular_radius / angular_velocity
+  )
+  assert step == pytest.approx(expected_step)
+
+
+# Test angular separation across RA zero
+def test_prediction_step_ra_wraparound():
+  eph = create_fake_ephemeris(
+    ra=[359, 0, 1],
+    dec=[0, 0, 0],
+    distance=[1000, 1000, 1000]
+  )
+  step = estimate_prediction_step(
+    eph=eph,
+    radius=1
+  )
+  angular_velocity = np.deg2rad(1) / 86400
+  angular_radius = np.arcsin(1 / 1000)
+  expected_step = (
+    0.5 * 2 * angular_radius / angular_velocity
+  )
+  assert step == pytest.approx(expected_step)
+  
+# Test geocentric prediction with empty prediction table
+def test_empty_prediction_table():
+  
+  # Create a row
+  ids = np.array(['09876', '333333', '123456'])
+  _, event_row = create_fake_preds(ids=ids)
+  
+  # Create an empty table
+  table_pred = PredictionTable()
+  
+  # We expect an error as the star id from row is not in the prediction table
+  with pytest.raises(ValueError, match="Could not find geocentric prediction"):
+    mocks = geo_preds_with_mocks(event_row=event_row, pred_table=table_pred)
+    
+    # The mocked function must be called once as the error is later
+    mocks['eph'].assert_called_once()
+    mocks['ephem_table'].assert_called_once()
+    mocks['args'].assert_called_once()
+    mocks['pred'].assert_called_once()
