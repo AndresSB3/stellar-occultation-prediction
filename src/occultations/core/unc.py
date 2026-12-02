@@ -1,7 +1,6 @@
 import numpy as np
 from astropy import units as u
 from astropy.coordinates import SkyCoord
-from astropy.time import Time
 from sora.star import Star
 from sora.star.catalog import gaiadr3
 
@@ -50,7 +49,7 @@ def mpc_unc(err_row, method="sqr"):
     case _:
       raise ValueError(f"Unknown uncertainty method: {method}")
     
-# Helper function to fix and convert the units from the errors dictionary in star object of Gaia    
+# Helper function to fix and convert the units from the errors dictionary in star object of Gaia
 def _star_unit_fix(errors_dict):
   
   # Fix SORA coord error units (they are wrongly labeled as deg instead of mas as stated in the Gaia database)
@@ -75,7 +74,6 @@ def _star_corr_mat(star, keys):
 
   # Index map based on the previous order of keys
   index_map = {key: i for i, key in enumerate(keys)}
-  print(f"Index map:\n{index_map}\n")
 
   # Build the correlation matrix using index map and the given rho values
   for (key1, key2) in gaiadr3.correlations:
@@ -95,8 +93,8 @@ def _star_corr_mat(star, keys):
       correlation_matrix[i, j] = rho
       correlation_matrix[j, i] = rho
     
-    # Return correlation matrix
-    return correlation_matrix
+  # Return correlation matrix
+  return correlation_matrix
   
 # Helper function to build the column and row of the radial proper motion in the covariance matrix
 def _star_cov_rpm(star, errors_dict, star_cov):
