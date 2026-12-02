@@ -14,6 +14,60 @@ from occultations.core.prediction import (
 )
 
 
+# Function to create fake arguments for prediction
+def make_pred_args(eph=None, obs="G37", lim_mag=15.0, diameter=10, epoch=None):
+  
+  # Default value for epoch in tests
+  if epoch is None:
+    epoch = {
+      "start": "2025-01-01",
+      "stop": "2025-01-02",
+      "step": "1m"
+    }
+    
+  # Return information in a dictionary
+  return {
+    "eph": eph,
+    "obs": obs,
+    "lim_mag": lim_mag,
+    "diameter": diameter,
+    "epoch": epoch,
+  }
+  
+# Function to test radius computation
+@pytest.mark.parametrize(
+  "diameter, expected_radius, expected_error",
+  [
+    (20.0, 10.0, None),         # Case float
+    (20, 10.0, None),           # Case int
+    (True, None, TypeError),    # Case bool
+    ((10.0, 20.0), 5.0, None),  # Case tuple
+    ([10.0, 20.0], 5.0, None),  # Case list
+    ("20", None, TypeError),    # Case error
+  ]
+)
+def test_radius_computation(diameter, expected_radius, expected_error):
+  
+  # Build args using the specified diameter
+  args = make_pred_args(diamter=diameter)
+  
+  #
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+
 # Test diameter handling
 @pytest.mark.parametrize(
   "diameter, expected_radius, expected_error",

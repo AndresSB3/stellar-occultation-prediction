@@ -11,10 +11,10 @@ def main(verbose=False, update=False):
         
   # Get and default settings
   settings = get_config()
-  settings = default(settings)
+  settings = default(settings=settings)
   
   # Run pipeline
-  run(settings, verbose=verbose)
+  run(settings=settings, verbose=verbose)
   
 
 if __name__ == "__main__":
