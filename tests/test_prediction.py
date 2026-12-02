@@ -7,8 +7,10 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
 from astropy.time import Time
+from sora.prediction.table import PredictionTable, PredictRow
 
 from occultations.core.prediction import (
+  estimate_prediction_args,
   estimate_prediction_step,
   get_topocentric_predictions,
 )
@@ -16,6 +18,10 @@ from occultations.core.prediction import (
 
 # Function to create fake arguments for prediction
 def make_pred_args(eph=None, obs="G37", lim_mag=15.0, diameter=10, epoch=None):
+  
+  # Default value for eph in tests
+  if eph is None:
+    eph = [1, 2]
   
   # Default value for epoch in tests
   if epoch is None:
@@ -32,8 +38,9 @@ def make_pred_args(eph=None, obs="G37", lim_mag=15.0, diameter=10, epoch=None):
     "lim_mag": lim_mag,
     "diameter": diameter,
     "epoch": epoch,
+    "safety": 0.5
   }
-  
+
 # Function to test radius computation
 @pytest.mark.parametrize(
   "diameter, expected_radius, expected_error",
@@ -49,276 +56,268 @@ def make_pred_args(eph=None, obs="G37", lim_mag=15.0, diameter=10, epoch=None):
 def test_radius_computation(diameter, expected_radius, expected_error):
   
   # Build args using the specified diameter
-  args = make_pred_args(diamter=diameter)
+  args = make_pred_args(diameter=diameter)
   
-  #
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-
-# Test diameter handling
-@pytest.mark.parametrize(
-  "diameter, expected_radius, expected_error",
-  [
-    (20.0, 10.0, None),         # Case float
-    (20, 10.0, None),           # Case int
-    (True, None, TypeError),    # Case bool
-    ((10.0, 20.0), 5.0, None),  # Case tuple
-    ([10.0, 20.0], 5.0, None),  # Case list
-    ("20", None, TypeError),    # Case error
-  ]
-)
-def test_radius_computation(diameter, expected_radius, expected_error):
-  
-  # Fake arguments for topocentric prediction
-  fake_eph = None
-  fake_obs = "G37"
-  fake_limit_magnitude = 15.0
-  fake_epoch = {
-    "start": "2025-01-01",
-    "stop": "2025-01-02",
-    "step": "1m"
-  }
-
-  # Mock prediction function
-  with \
-    patch("occultations.core.prediction.prediction") as mock_pred, \
-    patch("occultations.core.prediction.Observer") as mock_obs, \
-    patch("occultations.core.prediction.estimate_prediction_step", return_value=10) as mock_step:
+  # Run estimate_prediction_args with mocks
+  with(
+    patch(
+      "occultations.core.prediction.Observer",
+    ) as mock_obs,
+    patch(
+      "occultations.core.prediction.estimate_prediction_step",
+    ) as mock_step,
+  ):
     
-    # Cases with errors
+    # Case error
     if expected_error is not None:
-      
-      # We expect to receive the corresponding error
       with pytest.raises(expected_error):
-        get_topocentric_predictions(
-          eph=fake_eph,
-          epoch=fake_epoch,
-          obs=fake_obs,
+        estimate_prediction_args(
           diameter=diameter,
-          limit_magnitude=fake_limit_magnitude
+          epoch=args["epoch"],
+          obs=args["obs"],
+          eph=args["eph"]
         )
-        
-      # Prediction, Observer and step computation must not be called because of error
-      mock_pred.assert_not_called()
+      
+      # The mocked function must not be called because of the error
       mock_obs.assert_not_called()
       mock_step.assert_not_called()
-  
-    # Cases with no errors
+      
+    # Case no error
     else:
-      get_topocentric_predictions(
-        eph=fake_eph,
-        epoch=fake_epoch,
-        obs=fake_obs,
+      estimate_prediction_args(
         diameter=diameter,
-        limit_magnitude=fake_limit_magnitude
+        epoch=args["epoch"],
+        obs=args["obs"],
+        eph=args["eph"]
       )
       
-      # Observer must be called once
-      mock_obs.assert_called_once_with(code=fake_obs)
+      # Observer must be called once with code
+      mock_obs.assert_called_once_with(code=args["obs"])
       
-      # Step computation must be called once
+      # Estimate prediction step must be called once with default eph and computed radius
       mock_step.assert_called_once_with(
-        eph=fake_eph,
+        eph=args["eph"],
         radius=expected_radius
       )
-      
-      # Prediction must be called once
-      mock_pred.assert_called_once_with(
-        time_beg=ANY,
-        time_end=ANY,
-        ephem=fake_eph,
-        reference_center=ANY,
-        radius=expected_radius,
-        mag_lim=fake_limit_magnitude,
-        divs=ANY,
-        step=ANY,
-        sigma=3,
-        verbose=False
-      )
 
-# Test start, stop, steps, and divs computation
+# Test start, stop, and divs computation (also sigma, which is always 3)
 @pytest.mark.parametrize(
   "epoch, expected_start, expected_stop, expected_divs, expected_error",
   [
-    (["2025-01-01", "2025-01-02", "2025-01-03"], Time("2025-01-01"), Time("2025-01-03"), 1, None),
-    (["2025-01-02", "2025-02-08", "2025-02-10"], Time("2025-01-02"), Time("2025-02-10"), 2, None),
+    # Working list of UTC dates
+    (
+      ["2025-01-01", "2025-01-02", "2025-01-03"], 
+      Time("2025-01-01"), 
+      Time("2025-01-03"), 
+      1, None
+    ),
+    
+    # List of UTC dates with different divisions and higher range
+    (
+      ["2025-01-02", "2025-02-08", "2025-02-10"], 
+      Time("2025-01-02"), 
+      Time("2025-02-10"), 
+      2, None
+    ),
+    
+    # Working list of JD dates
     ([10, 11, 12], 10, 12, 1, None),
+    
+    # List of JD dates with different divisions and higher range
     ([12, 20, 120], 12, 120, 4, None),
-    ({"start": "2025-01-01", "stop": "2025-01-03", "step": "1m"}, Time("2025-01-01"), Time("2025-01-03"), 1, None),
-    ({"start": "2025-01-01", "stop": "2025-01-03", "step": "1min"}, Time("2025-01-01"), Time("2025-01-03"), 1, None),
-    ({"start": "2025-01-03", "stop": "2025-03-16", "step": "1h"}, Time("2025-01-03"), Time("2025-03-16"), 3, None),
+    
+    # Working range of dates (1m for 1 minute)
+    (
+      {
+        "start": "2025-01-01",
+        "stop": "2025-01-03",
+        "step": "1m"
+      }, 
+      Time("2025-01-01"), 
+      Time("2025-01-03"), 
+      1, None
+    ),
+    
+    # Range of dates (1min for 1 minute)
+    (
+      {
+        "start": "2025-01-01",
+        "stop": "2025-01-03",
+        "step": "1min"
+      },
+      Time("2025-01-01"), 
+      Time("2025-01-03"), 
+      1, None
+    ),
+    
+    # Range of dates with higher range
+    (
+      {
+        "start": "2025-01-03",
+        "stop": "2025-03-16",
+        "step": "1h"},
+      Time("2025-01-03"),
+      Time("2025-03-16"),
+      3, None
+    ),
+    
+    # Date as a string
     ("wrong_date", None, None, None, TypeError),
+    
+    # Date as a list of booleans
     ([True, False, True], None, None, None, TypeError), 
+    
+    # Date as an empty list
     ([], None, None, None, TypeError),
+    
+    # Date as a list with both numbers and booleans
     ([10, True, 12], None, None, None, TypeError),
   ]
 )
 def test_epoch_computation(epoch, expected_start, expected_stop, expected_divs, expected_error):
   
-  # Fake arguments for topocentric prediction
-  fake_eph = None
-  fake_obs = "G37"
-  fake_limit_magnitude = 15.0
-  fake_diameter = 10
+  # Build fake args
+  args = make_pred_args(epoch=epoch)
   
-  # Mock prediction
-  with \
-    patch("occultations.core.prediction.prediction") as mock_pred, \
-    patch("occultations.core.prediction.Observer") as mock_obs, \
-    patch("occultations.core.prediction.estimate_prediction_step", return_value=10) as mock_step:
-    
-    # Cases with errors
+  # Run with mocks
+  with (
+    patch(
+      "occultations.core.prediction.Observer",
+      return_value="fake_observer",
+    ) as mock_obs,
+    patch(
+      "occultations.core.prediction.estimate_prediction_step",
+      return_value=10,
+    ) as mock_step
+  ):
+    # Case error
     if expected_error is not None:
-      
-      # We expect the corresponding error
       with pytest.raises(expected_error):
-        get_topocentric_predictions(
-          eph=fake_eph,
-          epoch=epoch,
-          obs=fake_obs,
-          diameter=fake_diameter,
-          limit_magnitude=fake_limit_magnitude
+        estimate_prediction_args(
+          diameter=args["diameter"],
+          epoch=args["epoch"],
+          eph=args["eph"],
+          obs=args["obs"]
         )
-        
-      # Prediction, Observer and step computation must not be called
-      mock_pred.assert_not_called()
+      
+      # Mocked functions must not be called because of error
       mock_obs.assert_not_called()
       mock_step.assert_not_called()
-      
-    # Cases without errors
+    
+    # Case no error
     else:
-      get_topocentric_predictions(
-        eph=fake_eph,
-        epoch=epoch,
-        obs=fake_obs,
-        diameter=fake_diameter,
-        limit_magnitude=fake_limit_magnitude
+      radius, sigma, start, stop, divs, _, _ = estimate_prediction_args(
+        diameter=args["diameter"],
+        epoch=args["epoch"],
+        eph=args["eph"],
+        obs=args["obs"]
       )
       
-      # Observer must be called once
-      mock_obs.assert_called_once_with(code=fake_obs)
+      # Observer must be called once with code
+      mock_obs.assert_called_once_with(code=args["obs"])
       
-      # Step computation must be called once
-      mock_step.assert_called_once_with(
-        eph=fake_eph,
-        radius=ANY
-      )
+      # step function must be called with radius and eph
+      mock_step.assert_called_once_with(eph=args["eph"], radius=radius)
       
-      # Prediction must be called once
-      mock_pred.assert_called_once_with(
-        time_beg=expected_start,
-        time_end=expected_stop,
-        ephem=fake_eph,
-        reference_center=ANY,
-        radius=ANY,
-        mag_lim=fake_limit_magnitude,
-        divs=expected_divs,
-        step=ANY,
-        sigma=3,
-        verbose=False
-      )
+      # Start, stop and divs must be the expected values
+      assert start == expected_start
+      assert stop == expected_stop
+      assert divs == expected_divs
+      
+      # Sigma is always 3
+      assert sigma == 3
       
 # Test observer handling
 @pytest.mark.parametrize(
-  "observer, is_code, expected_error",
+  "observer, expected_obs, is_code, expected_error",
   [
-    ("G37", True, None),
-    ({"lon": 10, "lat": 10, "elevation": 2}, False, None),
-    (None, False, TypeError),
-    ({"otherKey": 10, "lon": 10}, False, TypeError),
-    ({"lon": 10, "lat": True, "elevation": 2}, False, TypeError),
-    ({"lon": 10.0, "lat": 10.0, "elevation": 2.0}, False, None),
-    ({"lon": 10, "lat": "10", "elevation": 2}, False, TypeError),
-    (123, False, TypeError)
+    # Observer valid code
+    ("G37", "fake_obs", True, None),
+    
+    # Observer valid int coordinates
+    ({"lon": 10, "lat": 10, "elevation": 2}, "fake_obs", False, None),
+    
+    # Observer None
+    (None, 'geocenter', False, None),
+    
+    # Observer invalid coordinate key
+    ({"otherKey": 10, "lon": 10}, "fake_obs", False, TypeError),
+    
+    # Observer invalid coordinate value
+    ({"lon": 10, "lat": True, "elevation": 2}, None, False, TypeError),
+    
+    # Observer valid float coordinates
+    ({"lon": 10.0, "lat": 10.0, "elevation": 2.0}, "fake_obs", False, None),
+    
+    # Observer invalid coordinate value (str)
+    ({"lon": 10, "lat": "10", "elevation": 2}, None, False, TypeError),
+    
+    # Invalid observer
+    (123, None, False, TypeError)
   ]
 )
-def test_observer_instantiation(observer, is_code, expected_error):
+def test_observer_instantiation(observer, expected_obs, is_code, expected_error):
   
   # Fake arguments for topocentric prediction
-  fake_eph = None
-  fake_limit_magnitude = 15.0
-  fake_diameter = 10
-  fake_epoch = {
-    "start": "2025-01-01",
-    "stop": "2025-01-02",
-    "step": "1m"
-  }
+  args = make_pred_args(obs=observer)
   
-  with \
-    patch("occultations.core.prediction.prediction") as mock_pred, \
-    patch("occultations.core.prediction.Observer", return_value="Observer Object") as mock_obs, \
-    patch("occultations.core.prediction.estimate_prediction_step", return_value=10) as mock_step:
+  with (
+    patch(
+      "occultations.core.prediction.Observer",
+      return_value="fake_obs",
+    ) as mock_obs,
+    patch(
+      "occultations.core.prediction.estimate_prediction_step",
+      return_value=10,
+    ) as mock_step,
+  ):
+    
+    # Case error
+    if expected_error is not None:
+      with pytest.raises(expected_error):
+        estimate_prediction_args(
+          diameter=args["diameter"],
+          epoch=args["epoch"],
+          eph=args["eph"],
+          obs=args["obs"],
+        )
       
-      # Cases with errors
-      if expected_error is not None:
-        
-        # We expect the corresponding error
-        with pytest.raises(expected_error):
-          get_topocentric_predictions(
-            eph=fake_eph,
-            epoch=fake_epoch,
-            obs=observer,
-            diameter=fake_diameter,
-            limit_magnitude=fake_limit_magnitude
-          )
-          
-        # Prediction, observer and step computation must not be called
-        mock_pred.assert_not_called()
-        mock_obs.assert_not_called()
-        mock_step.assert_not_called()
-        
-      # Cases without errors
+      # The mocked functions must not be called
+      mock_obs.assert_not_called()
+      mock_step.assert_not_called()
+    
+    # Case no error
+    else:
+      _, sigma, _, _, _, reference_center, _ = estimate_prediction_args(
+        diameter=args["diameter"],
+        epoch=args["epoch"],
+        eph=args["eph"],
+        obs=args["obs"],
+      )
+      
+      # Observer must be called once with the corresponding args as long as it is not geocenter
+      if is_code:
+        mock_obs.assert_called_once_with(
+          code=observer
+        )
+      elif reference_center != 'geocenter':
+        mock_obs.assert_called_once_with(
+          lon=observer['lon'],
+          lat=observer['lat'],
+          height=observer['elevation']
+        )
       else:
-        get_topocentric_predictions(
-          eph=fake_eph,
-          epoch=fake_epoch,
-          obs=observer,
-          diameter=fake_diameter,
-          limit_magnitude=fake_limit_magnitude
-        )
-        
-        # Observer must be called once
-        if is_code:
-          mock_obs.assert_called_once_with(code=observer)
-        else:
-          mock_obs.assert_called_once_with(
-            lon=observer['lon'], 
-            lat=observer['lat'], 
-            height=observer['elevation']
-          )
-        
-        # Step computation must be called once
-        mock_step.assert_called_once_with(
-          eph=fake_eph,
-          radius=5
-        )
-        
-        # Prediction must be called once
-        mock_pred.assert_called_once_with(
-          time_beg=ANY,
-          time_end=ANY,
-          ephem=fake_eph,
-          reference_center="Observer Object",
-          radius=ANY,
-          mag_lim=fake_limit_magnitude,
-          divs=ANY,
-          step=ANY,
-          sigma=3,
-          verbose=False
-        )
+        mock_obs.assert_not_called()
+      
+      # The returning observer must be the expected obs
+      assert reference_center == expected_obs
+      
+      # Sigma is always 3
+      assert sigma == 3
+      
+      # Step function must be called once
+      mock_step.assert_called_once()
+
 
 # Test step computation function
 
@@ -354,12 +353,13 @@ def test_prediction_step_computation():
     ra=[0, 1, 2],
     distance=[1000, 1000, 1000]
   )
-
+  
+  # Build args using eph
+  args = make_pred_args(eph=eph)
   radius = 1
-  safety = 0.5
 
   # Compute prediction step
-  step = estimate_prediction_step(eph, radius, safety)
+  step = estimate_prediction_step(args["eph"], radius, args["safety"])
 
   # Expected angular velocity: 1 degree per day
   angular_velocity = np.deg2rad(1) / 86400
@@ -368,7 +368,7 @@ def test_prediction_step_computation():
   angular_radius = np.arcsin(radius / 1000)
 
   # Expected prediction step
-  expected_step = safety * 2 * angular_radius / angular_velocity
+  expected_step = args["safety"] * 2 * angular_radius / angular_velocity
 
   assert step == pytest.approx(expected_step)
 
@@ -381,7 +381,8 @@ def test_prediction_step_max_angular_velocity():
     ra=[0, 1, 3],
     distance=[1000, 1000, 1000]
   )
-
+  
+  args = make_pred_args(eph=eph)
   radius = 1
 
   step = estimate_prediction_step(eph, radius)
@@ -391,7 +392,7 @@ def test_prediction_step_max_angular_velocity():
 
   angular_radius = np.arcsin(radius / 1000)
 
-  expected_step = 0.5 * 2 * angular_radius / angular_velocity
+  expected_step = args['safety'] * 2 * angular_radius / angular_velocity
 
   assert step == pytest.approx(expected_step)
 
@@ -405,6 +406,7 @@ def test_prediction_step_minimum_angular_radius():
     distance=[1000, 2000, 3000]
   )
 
+  args = make_pred_args(eph=eph)
   radius = 1
 
   step = estimate_prediction_step(eph, radius)
@@ -414,7 +416,7 @@ def test_prediction_step_minimum_angular_radius():
 
   angular_velocity = np.deg2rad(1) / 86400
 
-  expected_step = 0.5 * 2 * angular_radius / angular_velocity
+  expected_step = args['safety'] * 2 * angular_radius / angular_velocity
 
   assert step == pytest.approx(expected_step)
 
@@ -434,7 +436,6 @@ def test_prediction_step_safety(safety):
     ra=[0, 1, 2],
     distance=[1000, 1000, 1000]
   )
-
   radius = 1
 
   step = estimate_prediction_step(eph, radius, safety)
@@ -460,3 +461,17 @@ def test_prediction_step_zero_angular_velocity():
     match="zero angular velocity"
   ):
     estimate_prediction_step(eph, radius=1)
+    
+# Helper function to create a fake prediction table and row
+def create_fake_preds():
+
+  # Create prediction table
+  table = PredictionTable()
+  table['GaiaDR3 Source ID'] = np.array(['123456', '654321', '09876'])
+  table['Epoch'] = np.array([Time("2026-03-16"), Time("2026-11-10"), Time("2026-05-12")])
+  
+  # Get a row
+  row = table[0]
+  
+  # Return both the row and the table
+  return table, row

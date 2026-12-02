@@ -111,7 +111,7 @@ def estimate_prediction_args(diameter, epoch, eph, obs=None):
     stop = Time(epoch['stop'])
     divs = ceil((abs(stop - start) / 30).value)
     
-  # Case non of the above
+  # Case none of the above
   else:
     raise TypeError("Epoch must be a dictionary with 'start' and 'stop', a list of UTC dates, or a list of Julian Dates.")
   
@@ -157,7 +157,8 @@ def get_topocentric_predictions(eph, epoch, obs, diameter, limit_magnitude, verb
     sigma=sigma,
     verbose=verbose
   )
-  
+
+# Function to get geocentric prediction of a specific topocentric event row  
 def get_geocentric_prediction(body_id, event_row, diameter, settings, verbose=False):
   
   # Extract event epoch and star id from topocentric prediction
