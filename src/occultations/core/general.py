@@ -1,5 +1,6 @@
 from sora import Body
 
+from occultations.core.context import get_moonlight, radec2altaz
 from occultations.core.diameter import handle_diameter
 from occultations.core.eph import get_eph
 from occultations.core.ephem_table import EphemTable
@@ -39,7 +40,7 @@ def run(settings, prediction_callback=None, verbose=False):
         body=rock, 
         epoch=epoch, 
         database=database, 
-        obs=obs, 
+        obs_id=obs, 
         verbose=verbose
       )
       
@@ -65,7 +66,7 @@ def run(settings, prediction_callback=None, verbose=False):
         print(f'Getting predictions for {rock} from {obs} in {epoch}...')
       
       # Generate topocentric predictions for the current body-observer combination
-      topo_pred = get_topocentric_predictions(
+      topo_pred, reference_center = get_topocentric_predictions(
         eph=eph_table, 
         epoch=epoch, 
         obs=obs, 
@@ -110,9 +111,25 @@ def run(settings, prediction_callback=None, verbose=False):
       # Loop through all topocentric predictions
       for topo_event_row in topo_pred:
         
+        # Compute moon illumination for the current prediction epoch
+        moonlight = get_moonlight(topo_event_row['Epoch'])
+        
+        # Compute horizontal coordinates for the star for the current prediction event
+        star_hor_pos = radec2altaz(topo_event_row['ICRS Star Coord at Epoch'], reference_center, topo_event_row['Epoch'])
+        
+        # Build a dataframe to present information including new coordinates and moonlight
+        data = topo_event_row.table.to_pandas()
+        data['Reference Center'] = obs
+        data['Moon Illumination (%)'] = moonlight
+        data['Horizontal Star Coord at Epoch'] = star_hor_pos
+        
+        # Present dataframe of the current topocentric event including moonlight and horizontal coordinates
+        print("\nTopocentric Event Information:")
+        print(data)
+        
         # Verbose mode message
         if verbose:
-          print(f"Getting geocentric prediction for {rock}:\n{topo_event_row['Epoch']}...")
+          print(f"\nGetting geocentric prediction for {rock}:\n{topo_event_row['Epoch']}...")
         
         # Compute geocentric prediction for the current topocentric prediction row
         geo_event_row = get_geocentric_prediction(

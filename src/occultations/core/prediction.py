@@ -165,7 +165,7 @@ def get_topocentric_predictions(eph, epoch, obs, diameter, limit_magnitude, verb
   radius, sigma, start, stop, divs, reference_center, step = estimate_prediction_args(diameter=diameter, epoch=epoch, obs=obs, eph=eph)
   
   # Topocentric prediction with SORA
-  return prediction(
+  pred = prediction(
     time_beg=start,
     time_end=stop,
     ephem=eph,
@@ -177,6 +177,9 @@ def get_topocentric_predictions(eph, epoch, obs, diameter, limit_magnitude, verb
     sigma=sigma,
     verbose=verbose
   )
+  
+  # Return prediction and observer object
+  return pred, reference_center
 
 # Function to get geocentric prediction of a specific topocentric event row  
 def get_geocentric_prediction(body_id, event_row, diameter, settings, verbose=False):

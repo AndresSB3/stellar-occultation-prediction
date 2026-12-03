@@ -5,6 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "astroplan>=0.10.1",
     "astropy>=8.0.0",
     "astroquery>=0.4.11",
     "body-diameter-search @ git+https://github.com/AndresSB3/body-diameter-search.git",
