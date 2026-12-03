@@ -1,14 +1,21 @@
+from unittest.mock import Mock, call, patch
+
 import numpy as np
 import pytest
 from astropy import units as u
+from astropy.coordinates import SkyCoord
+from astropy.time import Time
 
 from occultations.core import unc
 from occultations.core.unc import (
   _star_cov_rpm,
   _star_unit_fix,
+  get_along_cross_unc,
   jpl_unc,
   mpc_unc,
+  occ_unc,
   spatial_motion,
+  star_unc,
 )
 
 
@@ -29,6 +36,15 @@ class TestInvalidMethods:
     row = {"Uncertainty 3sig": 6}
     with pytest.raises(ValueError):
       mpc_unc(row, method="apple")
+      
+  # Gaia
+  def test_unknown_method(self):
+    with pytest.raises(ValueError, match="Unknown catalog"):
+      star_unc(
+        star_id="fake_star",
+        epoch="fake_epoch",
+        method="kiwi"
+      )
 
 # Test square method
 class TestSqrMethods:
@@ -111,7 +127,7 @@ class TestSqrMethods:
     assert np.array_equal(result, np.zeros((2, 2)))
   
 # Test JPL covariance method (in MPC the covariance method yields the same as the square method because we consider its ellipse like a circle)
-class TestCovMethods:
+class TestJPLCovMethods:
   
   # Test math for different angles
   @pytest.mark.parametrize(
@@ -445,7 +461,553 @@ class TestStarHelperFunctions:
     assert propagated_cov.shape == (6, 6)
 
     # Check that covariance is symmetric
-    np.testing.assert_allclose(
-      propagated_cov,
-      propagated_cov.T
+    np.testing.assert_allclose(propagated_cov, propagated_cov.T)
+    
+# Test star covariance matrix
+class TestStarCov:
+  
+  # DR3
+  class TestDR3:
+    
+    # Run function with mocks
+    def star_unc_with_mocks(self, star_id=None, epoch=None, method="DR3"):
+      
+      # Default values for star_id and epoch
+      if star_id is None:
+        star_id = 'fake_star'
+      if epoch is None:
+        epoch = Time("2026-05-12")
+      
+      # Define fake errors for star object and make a copy
+      original_errors = {
+        'ra': 1 * u.deg,
+        'dec': 2 * u.deg,
+        'parallax': 3 * u.mas,
+        'pmra': 4 * u.mas / u.yr,
+        'pmdec': 5 * u.mas / u.yr,
+        'rad_vel': 6 * u.km / u.s
+      }
+      fixed_errors = original_errors.copy()
+      
+      # Define fake correlation matrix
+      corr = np.eye(6)
+      corr[0, 1] = 0.5
+      corr[1, 0] = 0.5
+      
+      # Define fake propagation matrix
+      prop_mat = np.arange(36, dtype=float).reshape(6, 6)
+      
+      # Configure mocks
+      with (
+        patch(
+          'occultations.core.unc.Star',
+        ) as mock_star,
+        patch(
+          'occultations.core.unc._star_unit_fix',
+          return_value=fixed_errors,
+        ) as mock_unit,
+        patch(
+          'occultations.core.unc._star_corr_mat',
+          return_value=corr,
+        ) as mock_corr,
+        patch(
+          'occultations.core.unc._star_cov_rpm',
+          return_value=prop_mat,
+        ) as mock_rpm,
+        patch(
+          'occultations.core.unc.spatial_motion',
+          return_value=(None, None, prop_mat),
+        ) as mock_prop,
+      ):
+        
+        # Configure returns from star function
+        mock_star.return_value.errors = original_errors
+        mock_star.return_value.ra = 120 * u.deg
+        mock_star.return_value.dec = -25 * u.deg
+        mock_star.return_value.pmra = 10 * u.mas / u.yr
+        mock_star.return_value.pmdec = -5 * u.mas / u.yr
+        mock_star.return_value.parallax = 20 * u.mas
+        mock_star.return_value.rad_vel = 15 * u.km / u.s
+        mock_star.return_value.epoch = Time("2016-01-01")
+        
+        # Run the function
+        cov, d0 = star_unc(star_id, epoch, method)
+      return {
+        "star": mock_star,
+        "unit": mock_unit,
+        "corr": mock_corr,
+        "rpm": mock_rpm,
+        "prop": mock_prop,
+        "cov": cov,
+        "dec0": d0
+      }
+    
+    # Test star instantiation
+    def test_star_instantiation(self):
+      
+      # Run with mocks
+      mocks = self.star_unc_with_mocks()
+      
+      # Star must be called once and with the correct args
+      mocks['star'].assert_called_once_with(
+        code="fake_star",
+        epoch=Time("2026-05-12"),
+        nomad=False
+      )
+    
+    # Test unit fix calling
+    def test_star_unit_fix_call(self):
+      mocks = self.star_unc_with_mocks()
+      
+      # The unit correction must be called once
+      mocks['unit'].assert_called_once()
+      
+      # Also, it must be called with the star errors
+      errors_arg = mocks['unit'].call_args.args[0]
+      assert errors_arg == mocks['star'].return_value.errors
+      
+      # And these errors must be a copy of the original and not the original
+      assert errors_arg is not mocks['star'].return_value.errors
+      
+    # Test covariance building
+    def test_star_cov_build(self):
+      mocks = self.star_unc_with_mocks()
+      
+      # Extract covariance matrix from rpm call
+      cov_arg = mocks['rpm'].call_args.kwargs['star_cov']
+      
+      # Compute expected covariance matrix
+      keys = ['ra', 'dec', 'parallax', 'pmra', 'pmdec', 'rad_vel']
+      sigma = np.array([
+        mocks['unit'].return_value[key].value 
+        for key in keys
+      ])
+      expected_cov = mocks['corr'].return_value * np.outer(sigma, sigma)
+      
+      # The used matrix must be the expected one
+      np.testing.assert_allclose(cov_arg, expected_cov)
+      
+      # The correlation function must be called once
+      mocks['corr'].assert_called_once_with(
+        star=mocks['star'].return_value,
+        keys=keys
+      )
+      
+      # The rpm function must be called once
+      mocks['rpm'].assert_called_once()
+      
+      # Extract args
+      rpm_kwargs = mocks['rpm'].call_args.kwargs
+      
+      # Compare arguments with expected ones
+      assert rpm_kwargs['star'] is mocks['star'].return_value
+      assert rpm_kwargs['errors_dict'] is mocks['unit'].return_value
+      np.testing.assert_allclose(rpm_kwargs['star_cov'], expected_cov)
+      
+    # Test spatial motion args
+    def test_spatial_motion_args(self):
+      mocks = self.star_unc_with_mocks()
+      
+      # Get star return
+      star = mocks['star'].return_value
+      
+      # Extract spatial motion args
+      kwargs = mocks['prop'].call_args.kwargs
+      
+      # Check stellar parameters
+      assert kwargs['ra'] == star.ra
+      assert kwargs['dec'] == star.dec
+      assert kwargs['pmra'] == star.pmra
+      assert kwargs['pmdec'] == star.pmdec
+      assert kwargs['parallax'] == star.parallax
+      assert kwargs['rad_vel'] == star.rad_vel
+      
+      # Check time difference
+      expected_dt = (Time("2026-05-12").jyear - star.epoch.jyear) * u.yr
+      assert kwargs['dt'] == expected_dt
+      
+      # Check covariance matrix
+      np.testing.assert_array_equal(
+        kwargs['cov_matrix'],
+        mocks['rpm'].return_value
+      )
+
+      # Check function call
+      mocks['prop'].assert_called_once()
+      
+    # Test correct covariance matrix portion extraction
+    def test_cov_extraction(self):
+      mocks = self.star_unc_with_mocks()
+      
+      # Compute expected matrix
+      mat = np.arange(36).reshape(6,6)
+      expected = mat[:2, :2] * u.rad.to(u.mas) ** 2
+      
+      # The returning matrix must be equal to the expected value
+      np.testing.assert_allclose(mocks['cov'], expected)
+      
+      # The reference declination must be the same as the declination of the star
+      assert mocks['dec0'] == mocks['star'].return_value.dec.value
+      
+      # The covariance matrix must be 2x2
+      assert mocks['cov'].shape == (2,2)
+      
+      # Since the function makes a copy of the propagated matrix, they must not share memory
+      assert not np.shares_memory(mocks['cov'], mocks['prop'].return_value[2])
+      
+# Test event covariance matrix propagation
+@pytest.mark.parametrize(
+  "body_cov, star_cov, d0",
+  [
+    # Identity matrices
+    (
+        np.eye(2),
+        np.eye(2),
+        0
+    ),
+    # Independent variances
+    (
+        np.diag([2, 3]),
+        np.diag([4, 5]),
+        0
+    ),
+    # RA correction
+    (
+        np.diag([2, 3]),
+        np.diag([4, 5]),
+        np.deg2rad(60)
+    ),
+    # Non-diagonal covariance matrices
+    (
+        np.array([[4, 1], [1, 3]]),
+        np.array([[2, 0.5], [0.5, 5]]),
+        np.deg2rad(30)
+    ),
+    # Only stellar covariance
+    (
+        np.zeros((2, 2)),
+        np.array([[2, 0.5], [0.5, 5]]),
+        np.deg2rad(45)
+    ),
+    # Only object covariance
+    (
+        np.array([[4, 1], [1, 3]]),
+        np.zeros((2, 2)),
+        np.deg2rad(45)
     )
+  ]
+)
+def test_event_cov_math(body_cov, star_cov, d0):
+  
+  # Compute expected result
+  J = np.array([[np.cos(d0), 0, -1, 0],
+                [         0, 1, 0, -1]])
+  var_cov = np.zeros((4,4))
+  var_cov[0:2, 0:2] = body_cov
+  var_cov[2:4, 2:4] = star_cov
+  expected = J @ var_cov @ J.T
+  
+  # Run the function with the current args
+  result = occ_unc(
+    body_cov=body_cov,
+    star_cov=star_cov,
+    d0=d0
+  )
+  
+  # The result must be the same
+  np.testing.assert_allclose(expected, result)
+  
+  # The result must also be 2x2
+  assert result.shape == (2,2)
+  
+  # It must also be symmetric
+  np.testing.assert_allclose(result, result.T)
+  
+  # The eigenvalues must not be definitely negative
+  eigenvalues = np.linalg.eigvalsh(result)
+  assert np.all(eigenvalues >= -1e-12)
+  
+  # The implementation also implicitly means that the event cov is the addition of the body and star covs (after applying the correction to the body ra)
+  c = np.cos(d0)
+  add = np.array([
+    [
+      c**2 * body_cov[0, 0] + star_cov[0, 0],
+      c * body_cov[0, 1] + star_cov[0, 1]
+    ],
+    [
+      c * body_cov[1, 0] + star_cov[1, 0],
+      body_cov[1, 1] + star_cov[1, 1]
+    ]
+  ])
+  np.testing.assert_allclose(result, add)
+  
+# Test along and across unc
+
+# Helper function to build a SORA prediction row
+def make_fake_pred_row(star_ra=0, star_dec=0, body_ra=0, body_dec=0, distance=2.0, velocity=20.0):
+  return {
+    'ICRS Star Coord at Epoch': SkyCoord(
+      ra=star_ra * u.deg,
+      dec=star_dec * u.deg,
+      frame='icrs'
+    ),
+    'Geocentric Object Position': SkyCoord(
+      ra=body_ra * u.deg,
+      dec=body_dec * u.deg,
+      frame='icrs'
+    ),
+    'Dist': distance,
+    'Vel': velocity
+  }
+
+# Helper function to compute unit conversions
+def expected_along_unc(shadow_sigma, velocity=20.0, distance=2.0):
+  shadow_distance = (
+    np.tan((shadow_sigma * u.mas).to(u.rad)) * (distance * u.au).to(u.km)
+  )
+  return (
+    shadow_distance / (abs(velocity) * u.km / u.s)
+  ).to(u.s)
+  
+@pytest.mark.parametrize(
+  "pred_row, occ_cov, d0, expected_cross, expected_along",
+  [
+    
+    # Horizontal TCA
+    (
+      make_fake_pred_row(body_ra=(10 * u.mas.to(u.deg))),
+      np.array([
+        [4, 1],
+        [1, 9]
+      ]),
+      0,
+      2 * u.mas,
+      expected_along_unc(3)
+    ),
+    
+    # Vertical TCA
+    (
+      make_fake_pred_row(body_dec=(10 * u.mas.to(u.deg))),
+      np.array([
+        [4, 1],
+        [1, 9]
+      ]),
+      0,
+      3 * u.mas,
+      expected_along_unc(2)
+    ),
+    
+    # Diagonal TCA
+    (
+      make_fake_pred_row(
+        body_ra=6 * u.mas.to(u.deg),
+        body_dec=8 * u.mas.to(u.deg)
+      ),
+      np.array([
+        [4, 1],
+        [1, 9]
+      ]),
+      0,
+      np.sqrt(8.16) * u.mas,
+      expected_along_unc(2.2)
+    ),
+
+    # RA correction using cos(d0)
+    (
+      make_fake_pred_row(
+        body_ra=10 * u.mas.to(u.deg),
+        body_dec=10 * u.mas.to(u.deg)
+      ),
+      np.array([
+        [4, 1],
+        [1, 9]
+      ]),
+      (60 * u.deg).to_value(u.rad),
+      np.sqrt(8.8) * u.mas,
+      expected_along_unc(np.sqrt(4.2))
+    ),
+
+    # RA wraparound (359.999 -> 0.001 degrees)
+    (
+      make_fake_pred_row(
+        star_ra=359.999,
+        body_ra=0.001
+      ),
+      np.array([
+        [4, 1],
+        [1, 9]
+      ]),
+      0,
+      2 * u.mas,
+      expected_along_unc(3)
+    ),
+
+    # Negative shadow velocity
+    (
+      make_fake_pred_row(
+        body_ra=10 * u.mas.to(u.deg),
+        velocity=-20.0
+      ),
+      np.array([
+        [4, 1],
+        [1, 9]
+      ]),
+      0,
+      2 * u.mas,
+      expected_along_unc(3, velocity=-20.0)
+    ),
+  ]
+)
+def test_along_cross_unc(pred_row, occ_cov, d0, expected_cross, expected_along):
+  
+  # Get results
+  cross, along = get_along_cross_unc(
+    pred_row=pred_row,
+    occ_cov=occ_cov,
+    d0=d0
+  )
+  
+  # Compare numerical values
+  assert u.isclose(cross, expected_cross)
+  assert u.isclose(along, expected_along)
+
+  # Check units
+  assert cross.unit == u.mas
+  assert along.unit == u.s
+  
+def test_undefined_tca_vector():
+
+  # Create a fake prediction row with identical star and body positions
+  pred_row = make_fake_pred_row(
+    star_ra=120,
+    star_dec=-25,
+    body_ra=120,
+    body_dec=-25
+  )
+
+  # Define the event covariance matrix
+  occ_cov = np.eye(2)
+
+  # An exception must be raised, as the object is over the star
+  with pytest.raises(ValueError, match="TCA vector is undefined or numerically unstable"):
+    get_along_cross_unc(
+      pred_row=pred_row,
+      occ_cov=occ_cov,
+      d0=0
+    )
+    
+# Test get_unc function
+@pytest.mark.parametrize(
+  "database, expected_unc",
+  [
+    ("JPL", "jpl"),
+    ("MPC", "mpc"),
+  ]
+)
+def test_get_unc(database, expected_unc, monkeypatch):
+
+  # Create fake prediction row
+  epoch = Time("2026-05-12T12:00:00")
+  pred_row = {
+    "GaiaDR3 Source ID": "123456789",
+    "Epoch": epoch
+  }
+
+  # Define fake outputs
+  body_eph = Mock(name="body_eph")
+  body_cov = np.array([[1, 0], [0, 2]])
+  star_cov = np.array([[3, 0], [0, 4]])
+  d0 = 25 * u.deg
+  occ_cov = np.array([[4, 0], [0, 6]])
+
+  cross = 2 * u.mas
+  along = 3 * u.s
+
+  # Create mocks
+  mock_get_eph = Mock(return_value=body_eph)
+  mock_jpl_unc = Mock(return_value=body_cov)
+  mock_mpc_unc = Mock(return_value=body_cov)
+  mock_star_unc = Mock(return_value=(star_cov, d0))
+  mock_occ_unc = Mock(return_value=occ_cov)
+  mock_along_cross = Mock(return_value=(cross, along))
+
+  # Patch functions
+  monkeypatch.setattr(unc, "get_eph", mock_get_eph)
+  monkeypatch.setattr(unc, "jpl_unc", mock_jpl_unc)
+  monkeypatch.setattr(unc, "mpc_unc", mock_mpc_unc)
+  monkeypatch.setattr(unc, "star_unc", mock_star_unc)
+  monkeypatch.setattr(unc, "occ_unc", mock_occ_unc)
+  monkeypatch.setattr(unc, "get_along_cross_unc", mock_along_cross)
+
+  # Run function
+  result = unc.get_unc(
+    body_id="123",
+    pred_row=pred_row,
+    database=database,
+    observer="W84"
+  )
+
+  # Check ephemeris retrieval
+  mock_get_eph.assert_called_once_with(
+    body="123",
+    epoch=[epoch.value],
+    database=database,
+    obs_id="W84"
+  )
+
+  # Check correct uncertainty function
+  if expected_unc == "jpl":
+    mock_jpl_unc.assert_called_once_with(body_eph, method="cov")
+    mock_mpc_unc.assert_not_called()
+  else:
+    mock_mpc_unc.assert_called_once_with(body_eph, methodo="cov")
+    mock_jpl_unc.assert_not_called()
+
+  # Check stellar uncertainty
+  mock_star_unc.assert_called_once_with(
+    star_id="123456789", 
+    epoch=epoch, 
+    method="DR3"
+  )
+
+  # Check event covariance
+  mock_occ_unc.assert_called_once_with(
+    body_cov=body_cov,
+    star_cov=star_cov,
+    d0=d0
+  )
+
+  # Check along-track and cross-track uncertainty
+  mock_along_cross.assert_called_once_with(
+    pred_row=pred_row, 
+    occ_cov=occ_cov, 
+    d0=d0
+  )
+
+  # Check returned uncertainties
+  assert result == (cross, along)
+  
+# Test invalid database in get_unc
+def test_get_unc_invalid_database(monkeypatch):
+
+  # Create fake prediction row
+  pred_row = {
+    "GaiaDR3 Source ID": "123456789",
+    "Epoch": Time("2026-05-12")
+  }
+
+  # Mock get_eph
+  mock_get_eph = Mock()
+  monkeypatch.setattr(unc, "get_eph", mock_get_eph)
+
+  # Expect ValueError
+  with pytest.raises(ValueError, match="The database must be JPL for Horizons or MPC for MPES."):
+    unc.get_unc(
+      body_id="123",
+      pred_row=pred_row,
+      database="UNKNOWN",
+      observer="W84"
+    )
+
+  # Because of error, eph should not be called
+  mock_get_eph.assert_not_called()

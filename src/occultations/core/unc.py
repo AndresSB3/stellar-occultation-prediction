@@ -391,13 +391,17 @@ def star_unc(star_id, epoch, method="DR3"):
       errors = np.array([errors_dict[key].value for key in keys])
       
       # Build correlation matrix
-      correlation_matrix = _star_corr_mat(star, keys)
+      correlation_matrix = _star_corr_mat(star=star, keys=keys)
       
       # Build covariance matrix for gaia's reference epoch (J2016)
       star_cov = correlation_matrix * np.outer(errors, errors)
       
       # Build the radial proper motion column and row in the covariance matrix
-      star_cov = _star_cov_rpm(star, errors_dict, star_cov)
+      star_cov = _star_cov_rpm(
+        star=star, 
+        errors_dict=errors_dict, 
+        star_cov=star_cov
+      )
       
       # Calculate time difference between gaia's reference and the event epoch
       dt = (epoch.jyear - star.epoch.jyear) * u.yr
@@ -415,7 +419,7 @@ def star_unc(star_id, epoch, method="DR3"):
       )
       
       # Extract the segment of the covariance matrix associated with the stellar position
-      star_pos_cov = propagated_cov[:2, :2].copy()
+      star_pos_cov = propagated_cov[:2, :2].astype(float, copy=True)
       
       # Convert the errors back to mas for it to be consistent with the object ephemerides covariance matrix
       rad_to_mas = u.rad.to(u.mas)
@@ -427,6 +431,10 @@ def star_unc(star_id, epoch, method="DR3"):
     # Currently, gaia dr4 is not available
     case "DR4":
       pass
+    
+    # Unknown method
+    case _:
+      raise ValueError(f"Unknown catalog: {method}.")
     
 # Function to propagate the covariance matrix of both the object ephemerides and the star position into the event ephemerides
 def occ_unc(body_cov, star_cov, d0):
@@ -492,6 +500,10 @@ def get_along_cross_unc(pred_row, occ_cov, d0):
 # Main function to compute the uncertainty of a stellar occultation event prediction
 def get_unc(body_id, pred_row, database, observer):
   
+  # Validate database
+  if "JPL" not in database and "MPC" not in database:
+    raise ValueError("The database must be JPL for Horizons or MPC for MPES.")
+  
   # Extract star id and tca epoch from topocentric prediction row
   star_id = pred_row['GaiaDR3 Source ID']
   epoch_occ = pred_row['Epoch']
@@ -513,12 +525,24 @@ def get_unc(body_id, pred_row, database, observer):
     raise ValueError("The database must be JPL for Horizons or MPC for MPES.")
   
   # Extract covariance matrix and declination reference from the stellar position
-  star_cov, d0 = star_unc(star_id, epoch_occ, method="DR3")
+  star_cov, d0 = star_unc(
+    star_id=star_id,
+    epoch=epoch_occ,
+    method="DR3"
+  )
   
   # Compute event covariance matrix
-  occ_cov = occ_unc(body_cov, star_cov, d0)
+  occ_cov = occ_unc(
+    body_cov=body_cov, 
+    star_cov=star_cov, 
+    d0=d0
+  )
   
   # Compute cross-track and along-track uncertainty
-  cross, along = get_along_cross_unc(pred_row, occ_cov, d0)
+  cross, along = get_along_cross_unc(
+    pred_row=pred_row, 
+    occ_cov=occ_cov, 
+    d0=d0
+  )
   
   return cross, along
