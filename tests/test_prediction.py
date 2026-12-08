@@ -545,7 +545,7 @@ def topo_preds_with_mocks(args=None, verbose=False):
       return_value="fake_prediction"
     ) as mock_pred,
   ):
-    pred = get_topocentric_predictions(
+    pred, reference_center = get_topocentric_predictions(
       eph=args['eph'],
       epoch=args['epoch'],
       obs=args['obs'],
@@ -556,7 +556,8 @@ def topo_preds_with_mocks(args=None, verbose=False):
   return {
     "args": mock_args,
     "pred": mock_pred,
-    "pred_table": pred
+    "pred_table": pred,
+    "reference_center": reference_center
   }
     
 # Test topocentric prediction data management
@@ -584,8 +585,9 @@ def test_get_topocentric_predictions():
     verbose=False
   )
   
-  # The return must the return of the prediction function
+  # The return must be the return of the prediction function and the reference center from the other function
   assert mocks['pred_table'] == "fake_prediction"
+  assert mocks['reference_center'] == "fake_reference_center"
   
 # Helper function to create a fake prediction table and row
 def create_fake_preds(ids=None, times=None):

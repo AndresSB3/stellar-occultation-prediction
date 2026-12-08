@@ -23,6 +23,7 @@ def settings():
     "database": None,
     "epoch": None,
     "observer": None,
+    "star_catalog": None,
     "limit_magnitude": None,
     "exposition_time": None,
     "ADS_key": None
@@ -36,6 +37,7 @@ def test_default_values(settings):
   assert result['exposition_time'] == 5
   assert result['database'] == ['JPL', 'MPC']
   assert result['observer'] == [None]
+  assert result['star_catalog'] == "DR3"
   
 # Test choosing values
 def test_existing_values_are_preserved(settings):
@@ -43,6 +45,7 @@ def test_existing_values_are_preserved(settings):
   settings['exposition_time'] = 10
   settings['database'] = ['MPC']
   settings['observer'] = ['G37']
+  settings['star_catalog'] = "DR4"
 
   result = default(settings)
 
@@ -50,14 +53,19 @@ def test_existing_values_are_preserved(settings):
   assert result['exposition_time'] == 10
   assert result['database'] == ['MPC']
   assert result['observer'] == ['G37']
+  assert result['star_catalog'] == "DR4"
 
 # Test default body ids
 def test_default_body_ids(settings):
 
   # We use a mock to simulate a list of asteroids instead of relying in the local database or other functions
-  with patch("occultations.core.defaulter._search_bodies", return_value=["Ceres", "Vesta"]):
+  with (
+    patch(
+      "occultations.core.defaulter._search_bodies", 
+      return_value=["Ceres", "Vesta"]
+    )
+  ):
     result = default(settings)
-
   assert result["body"]["id"] == ["Ceres", "Vesta"]
 
 
