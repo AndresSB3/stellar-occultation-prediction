@@ -1,9 +1,11 @@
-from unittest.mock import Mock, call, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, call, patch
 
 import numpy as np
 import pytest
 from astropy import units as u
 from astropy.coordinates import SkyCoord
+from astropy.table import Row
 from astropy.time import Time
 
 from occultations.core import unc
@@ -11,6 +13,8 @@ from occultations.core.unc import (
   _star_cov_rpm,
   _star_unit_fix,
   get_along_cross_unc,
+  get_dr4_data,
+  get_dr4_star,
   jpl_unc,
   mpc_unc,
   occ_unc,
@@ -655,6 +659,195 @@ class TestStarCov:
       # Since the function makes a copy of the propagated matrix, they must not share memory
       assert not np.shares_memory(mocks['cov'], mocks['prop'].return_value[2])
       
+  # Test DR4
+  class TestDR4:
+    
+    # Create fake Gaia DR4 row
+    @pytest.fixture
+    def fake_dr4_row(self):
+      return {
+        "source_id": 4051506284553476736,
+        "ref_epoch": 2016.0,
+  
+        "ra": 120.5,
+        "ra_error": 0.2,
+  
+        "dec": -25.3,
+        "dec_error": 0.3,
+  
+        "parallax": 2.5,
+        "parallax_error": 0.1,
+  
+        "pmra": 12.4,
+        "pmra_error": 0.4,
+  
+        "pmdec": -8.6,
+        "pmdec_error": 0.5,
+  
+        "radial_velocity": 25.7,
+        "radial_velocity_error": 1.2,
+  
+        "ra_dec_corr": 0.1,
+        "ra_parallax_corr": 0.2,
+        "ra_pmra_corr": 0.3,
+        "ra_pmdec_corr": 0.4,
+        "dec_parallax_corr": 0.5,
+        "dec_pmra_corr": 0.6,
+        "dec_pmdec_corr": 0.7,
+        "parallax_pmra_corr": 0.8,
+        "parallax_pmdec_corr": 0.9,
+        "pmra_pmdec_corr": -0.1,
+      }
+      
+    # Test astrometric parameters and their units
+    def test_astrometric_parameters(self, fake_dr4_row):
+      
+      # Create star object
+      star = get_dr4_star(fake_dr4_row)
+      
+      # Verify params and units
+      assert star.ra == 120.5 * u.deg
+      assert star.dec == -25.3 * u.deg
+      assert star.parallax == 2.5 * u.mas
+      assert star.pmra == 12.4 * u.mas / u.yr
+      assert star.pmdec == -8.6 * u.mas / u.yr
+      assert star.rad_vel == 25.7 * u.km / u.s
+    
+    # Test reference epoch
+    def test_reference_epoch(self, fake_dr4_row):
+      star = get_dr4_star(fake_dr4_row)
+      
+      # We expect this time object
+      expected_epoch = Time(2016.0, format="jyear", scale="tcb")
+      assert star.epoch == expected_epoch
+      assert star.epoch.scale == "tcb"
+      
+    # Test uncertainties and their units
+    def test_uncertainties(self, fake_dr4_row):
+      star = get_dr4_star(fake_dr4_row)
+      
+      # We expect these errors
+      expected_errors = {
+        "ra": 0.2 * u.mas,
+        "dec": 0.3 * u.mas,
+        "parallax": 0.1 * u.mas,
+        "pmra": 0.4 * u.mas / u.yr,
+        "pmdec": 0.5 * u.mas / u.yr,
+        "rad_vel": 1.2 * u.km / u.s,
+      }
+      assert star.errors.keys() == expected_errors.keys()
+      for key, expected in expected_errors.items():
+        assert star.errors[key] == expected
+        
+    # Test original catalogue data preservation
+    def test_meta_catalogue(self, fake_dr4_row):
+      star = get_dr4_star(fake_dr4_row)
+      
+      # The meta catalogue attribute should save the row directly
+      assert star.meta_catalogue is fake_dr4_row
+    
+    # Test Gaia DR4 integration in star_unc
+    def test_star_unc_dr4(self):
+
+      # Define fake star data
+      fake_row = {"source_id": 4051506284553476736}
+
+      # Define fake DR4 star object
+      errors = {
+        "ra": 0.2 * u.mas,
+        "dec": 0.3 * u.mas,
+        "parallax": 0.1 * u.mas,
+        "pmra": 0.4 * u.mas / u.yr,
+        "pmdec": 0.5 * u.mas / u.yr,
+        "rad_vel": 1.2 * u.km / u.s,
+      }
+
+      fake_star = SimpleNamespace(
+        ra=120.5 * u.deg,
+        dec=-25.3 * u.deg,
+        parallax=2.5 * u.mas,
+        pmra=12.4 * u.mas / u.yr,
+        pmdec=-8.6 * u.mas / u.yr,
+        rad_vel=25.7 * u.km / u.s,
+        epoch=Time(2016.0, format="jyear", scale="tcb"),
+        errors=errors,
+      )
+
+      # Define event epoch
+      epoch = Time("2026-09-09 00:00:00")
+
+      # Mock covariance matrix
+      propagated_cov = np.eye(6)
+
+      # Mock unit-fixed errors
+      fixed_errors = {
+        key: value
+        for key, value in errors.items()
+      }
+
+      # Apply mocks
+      with (
+        patch(
+          "occultations.core.unc.get_dr4_data",
+          return_value=fake_row,
+        ) as mock_dr4_data,
+        patch(
+          "occultations.core.unc.get_dr4_star",
+          return_value=fake_star,
+        ) as mock_dr4_star,
+        patch(
+          "occultations.core.unc.Star",
+        ) as mock_star,
+        patch(
+          "occultations.core.unc._star_unit_fix",
+          return_value=fixed_errors,
+        ),
+        patch(
+          "occultations.core.unc._star_corr_mat",
+          return_value=np.eye(6),
+        ),
+        patch(
+          "occultations.core.unc._star_cov_rpm",
+          return_value=np.eye(6),
+        ),
+        patch(
+          "occultations.core.unc.spatial_motion",
+          return_value=(None, None, propagated_cov),
+        ) as mock_motion,
+      ):
+
+        # Run function using DR4
+        result, d0 = star_unc(
+          star_id=4051506284553476736,
+          epoch=epoch,
+          method="DR4",
+        )
+
+      # Verify Gaia DR4 selection
+      mock_dr4_data.assert_called_once_with(4051506284553476736)
+      mock_dr4_star.assert_called_once_with(fake_row)
+
+      # Verify SORA Star was not instantiated
+      mock_star.assert_not_called()
+
+      # Verify spatial propagation
+      mock_motion.assert_called_once()
+
+      motion_args = mock_motion.call_args.kwargs
+
+      assert motion_args["ra"] == fake_star.ra
+      assert motion_args["dec"] == fake_star.dec
+      assert motion_args["pmra"] == fake_star.pmra
+      assert motion_args["pmdec"] == fake_star.pmdec
+      assert motion_args["parallax"] == fake_star.parallax
+      assert motion_args["rad_vel"] == fake_star.rad_vel
+
+      # Verify covariance matrix and reference declination
+      expected_cov = np.eye(2) * u.rad.to(u.mas)**2
+
+      np.testing.assert_allclose(result, expected_cov)
+      assert d0 == fake_star.dec.value
+      
 # Test event covariance matrix propagation
 @pytest.mark.parametrize(
   "body_cov, star_cov, d0",
@@ -1011,3 +1204,70 @@ def test_get_unc_invalid_database(monkeypatch):
 
   # Because of error, eph should not be called
   mock_get_eph.assert_not_called()
+  
+# Test get_dr4_data
+def test_get_dr4_data():
+  
+  # Fake star id
+  star_id = 4051506284553476736
+  
+  # Create fake gaia result
+  fake_row = MagicMock()
+  fake_results = [fake_row]
+  
+  # Mock Gaia Job
+  fake_job = MagicMock()
+  fake_job.get_results.return_value = fake_results
+  
+  # Mock execution
+  with patch(
+    "occultations.core.unc.Gaia.launch_job",
+    return_value=fake_job,
+  ) as mock_launch:
+    result = get_dr4_data(star_id)
+  
+  # launch_job must be called once
+  mock_launch.assert_called_once()
+  
+  # Extract fake query
+  query = mock_launch.call_args.args[0]
+  
+  # The correct source ID must be in query
+  assert f"WHERE source_id = {star_id}" in query
+  
+  # The requested table must be gaia dr4
+  assert "FROM gaiadr4.gaia_source" in query
+  
+  # Verify columns
+  expected_columns = [
+    "source_id",
+    "ref_epoch",
+    "ra",
+    "ra_error",
+    "dec",
+    "dec_error",
+    "parallax",
+    "parallax_error",
+    "pmra",
+    "pmra_error",
+    "pmdec",
+    "pmdec_error",
+    "radial_velocity",
+    "radial_velocity_error",
+    "ra_dec_corr",
+    "ra_parallax_corr",
+    "ra_pmra_corr",
+    "ra_pmdec_corr",
+    "dec_parallax_corr",
+    "dec_pmra_corr",
+    "dec_pmdec_corr",
+    "parallax_pmra_corr",
+    "parallax_pmdec_corr",
+    "pmra_pmdec_corr",
+  ]
+  for column in expected_columns:
+    assert column in query
+    
+  # Results must be extracted once and must have the expected value
+  fake_job.get_results.assert_called_once()
+  assert result is fake_row
