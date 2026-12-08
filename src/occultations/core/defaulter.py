@@ -38,6 +38,9 @@ def _search_bodies(fields):
 def default(settings):
   
   # Default values
+  if not settings['star_catalog']:
+    settings['star_catalog'] = "DR3"
+  
   if not settings['limit_magnitude']:
     settings['limit_magnitude'] = 16
     

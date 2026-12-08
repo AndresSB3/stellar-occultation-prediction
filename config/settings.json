@@ -20,6 +20,7 @@
   "observer": [
     "W63"
   ],
+  "star_catalog": "DR4",
   "limit_magnitude": 16,
   "exposition_time": 5,
   "ADS_key": null

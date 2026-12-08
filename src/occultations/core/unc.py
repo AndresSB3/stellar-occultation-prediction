@@ -1,6 +1,10 @@
+from types import SimpleNamespace
+
 import numpy as np
 from astropy import units as u
 from astropy.coordinates import SkyCoord
+from astropy.time import Time
+from astroquery.gaia import Gaia
 from sora.star import Star
 from sora.star.catalog import gaiadr3
 
@@ -365,8 +369,87 @@ def spatial_motion(ra, dec, pmra, pmdec, parallax=0, rad_vel=0,  dt=0, cov_matri
   '''We modify the return value to include the whole covariance matrix instead of only the variances'''
   return coord, err, C
 
+# Function to query data from Gaia DR4 using astroquery
+def get_dr4_data(star_id):
+  
+  # Build query
+  query = f"""
+  SELECT
+    source_id,
+    ref_epoch,
+
+    ra, ra_error, 
+    dec, dec_error,
+    parallax, parallax_error,
+    pmra, pmra_error,
+    pmdec, pmdec_error,
+    radial_velocity, radial_velocity_error,
+
+    ra_dec_corr,
+    ra_parallax_corr,
+    ra_pmra_corr,
+    ra_pmdec_corr,
+    dec_parallax_corr,
+    dec_pmra_corr,
+    dec_pmdec_corr,
+    parallax_pmra_corr,
+    parallax_pmdec_corr,
+    pmra_pmdec_corr
+      
+  FROM gaiadr4.gaia_source
+  WHERE source_id = {star_id}
+  """
+
+  # Launch job
+  job = Gaia.launch_job(query)
+
+  # Return results
+  return job.get_results()[0]
+
+# Helper function to instantiate a simple namespace star object that has the same attributes as the star object from SORA but using the data from the Gaia DR4 row
+# Function to save gaiadr4 data in a simple class
+def get_dr4_star(row):
+
+  # Empty class container
+  star = SimpleNamespace()
+
+  # Astrometric parameters
+  star.ra = row['ra'] * u.deg
+  star.dec = row['dec'] * u.deg
+  star.parallax = row['parallax'] * u.mas
+  star.pmra = row['pmra'] * u.mas / u.yr
+  star.pmdec = row['pmdec'] * u.mas / u.yr
+
+  # Radial velocity
+  star.rad_vel = row['radial_velocity'] * u.km / u.s
+
+  # Reference epoch
+  star.epoch = Time(
+    row['ref_epoch'],
+    format='jyear',
+    scale='tcb'
+  )
+
+  # Uncertainties
+  star.errors = {
+    'ra': row['ra_error'] * u.mas,
+    'dec': row['dec_error'] * u.mas,
+    'parallax': row['parallax_error'] * u.mas,
+    'pmra': row['pmra_error'] * u.mas / u.yr,
+    'pmdec': row['pmdec_error'] * u.mas / u.yr,
+    'rad_vel': row['radial_velocity_error'] * u.km / u.s
+  }
+
+  # Correlation data
+  star.meta_catalogue = row
+
+  # Return object
+  return star
+
 # Function to compute the covariance matrix of the star position from Gaia DR3 and DR4
 def star_unc(star_id, epoch, method="DR3"):
+  
+  # Depending on the method, use data from DR3 or DR4
   match method:
     
     # Case Gaia DR3 (basic case with SORA)
@@ -374,67 +457,72 @@ def star_unc(star_id, epoch, method="DR3"):
       
       # Instantiate the Star object using the star_id and the epoch of the event (nomad=False to prevent any errors)
       star = Star(code=star_id, epoch=epoch, nomad=False)
-      
-      # Extract errors from the star object
-      errors_dict = star.errors.copy()
-      
-      # Extract the reference declination for the current local tangent plane
-      d0 = star.dec.value
-      
-      # Fix and convert error units
-      errors_dict = _star_unit_fix(errors_dict)
-      
-      # Variable order
-      keys = ['ra', 'dec', 'parallax', 'pmra', 'pmdec', 'rad_vel']
-
-      # Build error list using the previous order and the dictionary with the correct units
-      errors = np.array([errors_dict[key].value for key in keys])
-      
-      # Build correlation matrix
-      correlation_matrix = _star_corr_mat(star=star, keys=keys)
-      
-      # Build covariance matrix for gaia's reference epoch (J2016)
-      star_cov = correlation_matrix * np.outer(errors, errors)
-      
-      # Build the radial proper motion column and row in the covariance matrix
-      star_cov = _star_cov_rpm(
-        star=star, 
-        errors_dict=errors_dict, 
-        star_cov=star_cov
-      )
-      
-      # Calculate time difference between gaia's reference and the event epoch
-      dt = (epoch.jyear - star.epoch.jyear) * u.yr
-      
-      # Propagate the stellar position covariance matrix to the event's epoch using the slightly modified sora spatial motion function
-      _, _, propagated_cov = spatial_motion(
-        ra=star.ra,
-        dec=star.dec,
-        pmra=star.pmra,
-        pmdec=star.pmdec,
-        parallax=star.parallax,
-        rad_vel=star.rad_vel,
-        dt=dt,
-        cov_matrix=star_cov
-      )
-      
-      # Extract the segment of the covariance matrix associated with the stellar position
-      star_pos_cov = propagated_cov[:2, :2].astype(float, copy=True)
-      
-      # Convert the errors back to mas for it to be consistent with the object ephemerides covariance matrix
-      rad_to_mas = u.rad.to(u.mas)
-      star_pos_cov *= rad_to_mas**2
-      
-      # Return the stellar position covariance matrix propagated to the events epoch
-      return star_pos_cov, d0
     
     # Currently, gaia dr4 is not available
     case "DR4":
-      pass
+      
+      # Query data from Gaia DR4 using astroquery
+      dr4_row = get_dr4_data(star_id)
+      
+      # Instantiate a simple namespace star object using the data from Gaia DR4
+      star = get_dr4_star(dr4_row)
     
     # Unknown method
     case _:
       raise ValueError(f"Unknown catalog: {method}.")
+    
+  # Extract errors from the star object
+  errors_dict = star.errors.copy()
+  
+  # Extract the reference declination for the current local tangent plane
+  d0 = star.dec.value
+  
+  # Fix and convert error units
+  errors_dict = _star_unit_fix(errors_dict)
+  
+  # Variable order
+  keys = ['ra', 'dec', 'parallax', 'pmra', 'pmdec', 'rad_vel']
+
+  # Build error list using the previous order and the dictionary with the correct units
+  errors = np.array([errors_dict[key].value for key in keys])
+  
+  # Build correlation matrix
+  correlation_matrix = _star_corr_mat(star=star, keys=keys)
+  
+  # Build covariance matrix for gaia's reference epoch (J2016)
+  star_cov = correlation_matrix * np.outer(errors, errors)
+  
+  # Build the radial proper motion column and row in the covariance matrix
+  star_cov = _star_cov_rpm(
+    star=star, 
+    errors_dict=errors_dict, 
+    star_cov=star_cov
+  )
+  
+  # Calculate time difference between gaia's reference and the event epoch
+  dt = (epoch.jyear - star.epoch.jyear) * u.yr
+  
+  # Propagate the stellar position covariance matrix to the event's epoch using the slightly modified sora spatial motion function
+  _, _, propagated_cov = spatial_motion(
+    ra=star.ra,
+    dec=star.dec,
+    pmra=star.pmra,
+    pmdec=star.pmdec,
+    parallax=star.parallax,
+    rad_vel=star.rad_vel,
+    dt=dt,
+    cov_matrix=star_cov
+  )
+  
+  # Extract the segment of the covariance matrix associated with the stellar position
+  star_pos_cov = propagated_cov[:2, :2].astype(float, copy=True)
+  
+  # Convert the errors back to mas for it to be consistent with the object ephemerides covariance matrix
+  rad_to_mas = u.rad.to(u.mas)
+  star_pos_cov *= rad_to_mas**2
+  
+  # Return the stellar position covariance matrix propagated to the events epoch
+  return star_pos_cov, d0
     
 # Function to propagate the covariance matrix of both the object ephemerides and the star position into the event ephemerides
 def occ_unc(body_cov, star_cov, d0):
@@ -498,7 +586,7 @@ def get_along_cross_unc(pred_row, occ_cov, d0):
   return cross_track, along_track
   
 # Main function to compute the uncertainty of a stellar occultation event prediction
-def get_unc(body_id, pred_row, database, observer):
+def get_unc(body_id, pred_row, database, observer, star_catalog="DR3"):
   
   # Validate database
   if "JPL" not in database and "MPC" not in database:
@@ -528,7 +616,7 @@ def get_unc(body_id, pred_row, database, observer):
   star_cov, d0 = star_unc(
     star_id=star_id,
     epoch=epoch_occ,
-    method="DR3"
+    method=star_catalog
   )
   
   # Compute event covariance matrix

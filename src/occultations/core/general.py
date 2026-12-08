@@ -83,6 +83,7 @@ def run(settings, prediction_callback=None, verbose=False):
   epoch = settings['epoch']
   database = settings['database']
   observer = settings['observer']
+  star_catalog = settings['star_catalog']
   
   # Loop through each observer
   for obs in observer:
@@ -206,7 +207,8 @@ def run(settings, prediction_callback=None, verbose=False):
           body_id=rock, 
           pred_row=topo_event_row, 
           database=settings['database'], 
-          observer=obs
+          observer=obs,
+          star_catalog=star_catalog
         )
         
         # Verbose mode message
