@@ -207,8 +207,8 @@ def test_run_calls():
   
   # build_csv
   mocks['csv'].assert_has_calls([
-    call(mocks["events"][0], mocks["reference_center"]),
-    call(mocks['events'][1], mocks["reference_center"])
+    call(mocks["events"][0], mocks["reference_center"], 100),
+    call(mocks['events'][1], mocks["reference_center"], 100)
   ])
   
   # CSV saving
@@ -456,7 +456,7 @@ class FakePredictionRow(dict):
     self.table = table
 
 # Function to create a fake topocentric prediction row
-def make_fake_prediction_row():
+def make_fake_prediction_row(vel=18.7):
 
   # Define fake epoch
   epoch = Time("2026-09-09 00:10:00", scale="utc")
@@ -485,7 +485,7 @@ def make_fake_prediction_row():
     "Geocentric Object Position": [body_coord],
     "C/A": [0.45],
     "P/A": [125.6],
-    "Vel": [18.7],
+    "Vel": [vel],
     "Dist": [2.35],
     "GaiaDR3 Source ID": [4051506284553476736],
     "long": [-75.6],
@@ -498,6 +498,7 @@ def make_fake_prediction_row():
       "Epoch": epoch,
       "ICRS Star Coord at Epoch": star_coord,
       "Geocentric Object Position": body_coord,
+      "Vel": vel
     }, 
     table = SimpleNamespace(to_pandas=lambda: data.copy())
   )
@@ -533,7 +534,7 @@ def test_build_csv():
       return_value=star_hor_pos,
     ) as mock_altaz,
   ):
-    output = build_csv(row, reference_center)
+    output = build_csv(row, reference_center, 100)
     
   # Verify external calls
   mock_moonlight.assert_called_once_with(
@@ -559,6 +560,7 @@ def test_build_csv():
     "Star ALT (°)",
     "Star RA (°)",
     "Star DEC (°)",
+    "Maximum Duration (s)",
     "Body RA (°)",
     "Body DEC (°)",
     "C/A (arcsec)",
@@ -597,6 +599,9 @@ def test_build_csv():
   assert output["Sub-Stellar Longitude (°)"].iloc[0] == -75.6
   assert output["Sub-Stellar Time (hh:mm)"].iloc[0] == "03:25"
   
+  # Verify maximum duration
+  assert output["Maximum Duration (s)"].iloc[0] == 100 / 18.7
+  
   # Verify original SkyCoord columns are removed
   assert "ICRS Star Coord at Epoch" not in output.columns
   assert "Geocentric Object Position" not in output.columns
@@ -617,3 +622,101 @@ def test_build_csv():
     "long",
     "loct",
   ]
+
+# Test maximum duration computation
+@pytest.mark.parametrize(
+  "diameter, velocity, expected_duration",
+  [
+    (100, 10, 10),
+    (100, -10, 10),
+    ([50, 100], 10, 5),
+    ((50, 100), 10, 5),
+  ]
+)
+def test_maximum_duration(diameter, velocity, expected_duration):
+  
+  # Create fake prediction row with previous helper function
+  row, _ = make_fake_prediction_row(velocity)
+  
+  # Mock reference center
+  reference_center = MagicMock()
+  
+  # Fake moon illumination
+  moonlight = 65.4
+  
+  # Fake horizontal star coordinates
+  star_hor_pos = SimpleNamespace(
+    az=SimpleNamespace(deg=145.2),
+    alt=SimpleNamespace(deg=32.8)
+  )
+  
+  # Mock external functions during run
+  with (
+    patch(
+      "occultations.core.general.get_moonlight",
+      return_value=moonlight,
+    ) as mock_moonlight,
+    patch(
+      "occultations.core.general.radec2altaz",
+      return_value=star_hor_pos,
+    ) as mock_altaz,
+  ):
+    output = build_csv(row, reference_center, diameter)
+
+  # Verify external calls
+  mock_moonlight.assert_called_once_with(
+    row["Epoch"]
+  )
+  mock_altaz.assert_called_once_with(
+    row["ICRS Star Coord at Epoch"],
+    reference_center, 
+    row["Epoch"],
+  )
+
+  # Verify computed maximum duration
+  assert output['Maximum Duration (s)'].iloc[0] == expected_duration
+  
+# Test diameter handling
+@pytest.mark.parametrize(
+  "diameter, velocity",
+  [
+    (True, 10),
+    ("10", 10),
+    ([False, 100], 10),
+    (("min", 100), 10)
+  ]
+)
+def test_diameter_error_handling(diameter, velocity):
+  
+  # Create fake prediction row with previous helper function
+  row, _ = make_fake_prediction_row(velocity)
+  
+  # Mock reference center
+  reference_center = MagicMock()
+  
+  # Fake moon illumination
+  moonlight = 65.4
+  
+  # Fake horizontal star coordinates
+  star_hor_pos = SimpleNamespace(
+    az=SimpleNamespace(deg=145.2),
+    alt=SimpleNamespace(deg=32.8)
+  )
+  
+  # Mock external functions during run
+  with (
+    patch(
+      "occultations.core.general.get_moonlight",
+      return_value=moonlight,
+    ) as mock_moonlight,
+    patch(
+      "occultations.core.general.radec2altaz",
+      return_value=star_hor_pos,
+    ) as mock_altaz,
+    pytest.raises(TypeError, match="Diameter must be a list with upper and lower ranges of possible diameters or a value.")
+  ):
+    build_csv(row, reference_center, diameter)
+  
+  # External functions must not be called because of error
+  mock_moonlight.assert_not_called()
+  mock_altaz.assert_not_called()

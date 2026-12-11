@@ -13,7 +13,22 @@ from occultations.core.unc import get_unc
 
 
 # Helper function to build dataframe for output csv
-def build_csv(row, reference_center):
+def build_csv(row, reference_center, diameter):
+  
+  # Compute maximum duration using the diameter and the shadow velocity
+  if isinstance(diameter, (float, int)) and not isinstance(diameter, bool):
+    max_duration = abs(diameter / row['Vel'])
+  elif (
+    isinstance(diameter, (list, tuple)) and 
+    all(
+      isinstance(x, (float, int)) and 
+      not isinstance(x, (bool)) 
+      for x in diameter
+    )
+  ):
+    max_duration = abs(diameter[0] / row['Vel'])
+  else:
+    raise TypeError("Diameter must be a list with upper and lower ranges of possible diameters or a value.")
   
   # Compute moon illumination for the current prediction epoch
   moonlight = get_moonlight(row['Epoch'])
@@ -24,10 +39,11 @@ def build_csv(row, reference_center):
   # Convert row to dataframe
   data = row.table.to_pandas()
   
-  # Include moon illumination and horizontal coordiantes in the dataframe
+  # Include moon illumination, horizontal coordinates and maximum duration in the dataframe
   data['Moon Illumination (%)'] = moonlight
   data['Star AZ (°)'] = star_hor_pos.az.deg
   data['Star ALT (°)'] = star_hor_pos.alt.deg
+  data['Maximum Duration (s)'] = max_duration
   
   # Extract positions from SkyCoord objects
   data['Star RA (°)'] = data['ICRS Star Coord at Epoch'].apply(lambda x: x.ra.value)
@@ -61,6 +77,7 @@ def build_csv(row, reference_center):
     'Star ALT (°)',
     "Star RA (°)",
     "Star DEC (°)",
+    "Maximum Duration (s)",
     "Body RA (°)",
     "Body DEC (°)",
     "C/A (arcsec)",
@@ -180,7 +197,7 @@ def run(settings, prediction_callback=None, verbose=False):
           print(f"\nSaving topocentric prediction data for {rock} to output folder...")
         
         # Build a dataframe with current row data for output folder
-        data = build_csv(topo_event_row, reference_center)
+        data = build_csv(topo_event_row, reference_center, diameter)
         data.to_csv(f"output/{rock}-{obs}-{topo_event_row['Epoch'].jyear_str}.csv", index=False, encoding='utf-8-sig')
         
         # Verbose mode message
