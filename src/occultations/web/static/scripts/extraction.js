@@ -166,6 +166,7 @@ function collectFormData() {
     database: database,
     epoch: epoch,
     observer: observer,
+    star_catalog: document.querySelector(".catalogs").value || null,
     limit_magnitude: getNumber(".limit-magnitude"),
     exposition_time: getNumber(".exposition-time"),
     ADS_key: document.querySelector(".ads-key").value.trim() || null
