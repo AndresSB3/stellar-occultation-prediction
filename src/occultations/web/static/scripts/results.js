@@ -12,7 +12,7 @@ if (!runId || runId === "pending") {
   statusElement.classList.add("error-message");
 } else {
 
-  // Connect to the server using Server-Sent Events
+  // Connect to the server using Server-Sent Events (fetch + keep open)
   const eventSource = new EventSource(
     `/api/runs/${encodeURIComponent(runId)}/events`
   );
@@ -40,7 +40,7 @@ if (!runId || runId === "pending") {
     card.appendChild(subtitle);
 
     // If no predictions are found, include a message and return
-    if (prediction.events.length === 0) { 
+    if (prediction.event.length === 0) { 
       const message = document.createElement("p");
       message.className = "empty-message";
       message.textContent = "No occultation events found.";
@@ -55,12 +55,17 @@ if (!runId || runId === "pending") {
 
     // Headers
     const headers = [
-      "Gaia DR3 Source ID",
       "Epoch (UTC)",
-      "C/A (arcsec)",
-      "P/A (deg)",
-      "Vel (km/s)",
-      "G (mag)"
+      "G (mag)",
+      'Moon Illumination (%)',
+      "Moon-Star Separation (°)",
+      "Sun-Star Separation (°)",
+      'Star AZ (°)',
+      'Star ALT (°)',
+      "Star RA (°)",
+      "Star DEC (°)",
+      "Maximum Duration (s)",
+      "GaiaDR3 Star ID"
     ];
     const thead = document.createElement("thead");
     const headerRow = document.createElement("tr");
@@ -75,26 +80,29 @@ if (!runId || runId === "pending") {
 
     // Body
     const tbody = document.createElement("tbody");
-    prediction.events.forEach(event => {
-      const row = document.createElement("tr");
-      const values = [
-        event.star_id,
-        event.epoch,
-        formatNumber(event.ca, 6),
-        formatNumber(event.pa, 4),
-        formatNumber(event.vel, 4),
-        formatNumber(event.g, 3)
-      ];
-      values.forEach(value => {
-        const td = document.createElement("td");
-        td.textContent = value;
-        row.appendChild(td);
-      });
+    const row = document.createElement("tr");
+    const values = [
+      prediction.event.epoch,
+      formatNumber(prediction.event.g, 3),
+      formatNumber(prediction.event.moonlight, 2),
+      formatNumber(prediction.event.moon_sep, 3),
+      formatNumber(prediction.event.sun_sep, 3),
+      formatNumber(prediction.event.az, 3),
+      formatNumber(prediction.event.alt, 3),
+      formatNumber(prediction.event.ra, 3),
+      formatNumber(prediction.event.dec, 3),
+      formatNumber(prediction.event.t, 3),
+      prediction.event.star
+    ]
+    values.forEach(value => {
+      const td = document.createElement("td");
+      td.textContent = value;
+      row.appendChild(td);
+    })
 
-      // Keep event id available for detail tab
-      row.dataset.eventId = event.eventid;
-      tbody.appendChild(row);
-    });
+    // Keep event id available for detail tab
+    row.dataset.eventId = prediction.event.eventid;
+    tbody.appendChild(row);
 
     table.appendChild(tbody);
     card.appendChild(table);

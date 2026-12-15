@@ -68,8 +68,7 @@ async def run_pipeline(config: dict):
   # Store information about the current session
   RUNS[run_id] = {
     "queue": queue,
-    "predictions": {},
-    "event_lookup": {},
+    "events": {},
     "status": "running",
     "task": None
   }
@@ -86,32 +85,19 @@ async def run_pipeline(config: dict):
         
         print("API callback received a prediction!")
         
-        # Extract data in JSON friendly format and as a SORA PredictionTable
-        data = result["data"]
-        table = result["table"]
+        # Extract overview data and total data
+        data = result["overview"]
+        event = result["data"]
         
-        # Create an identifier for the current prediction table
-        prediction_id = uuid.uuid4().hex
+        # Create an identifier for the current event
+        event_id = uuid.uuid4().hex
         
-        # Store the original PredictionTable
+        # Store the total data using the run id and the event id
         with RUNS_LOCK:
-          RUNS[run_id]["predictions"][prediction_id] = table
-          
-          # Associate each event with its original table and row
-          for index, event in enumerate(data["events"]):
-            
-            # Create an identifier for the current specific prediction and save it
-            event_id = f"{prediction_id}:{index}"
-            event["event_id"] = event_id
-            
-            # Store the prediction ID and the current index
-            RUNS[run_id]["event_lookup"][event_id] = {
-              "prediction_id": prediction_id,
-              "row_index": index
-            }
+          RUNS[run_id]["events"][event_id] = event
         
-        # Include the prediction identifier in the serialized data
-        data["prediction_id"] = prediction_id
+        # Include the event identifier in the serialized data
+        data["event_id"] = event_id
         
         # Send the serialized prediction to the results page
         loop.call_soon_threadsafe(
@@ -123,7 +109,11 @@ async def run_pipeline(config: dict):
         )
   
       # Run pipeline
-      run(settings, prediction_callback=prediction_callback)
+      run(
+        settings=settings,
+        prediction_callback=prediction_callback,
+        verbose=False,
+      )
       
       # Notify that the pipeline has finished with both the status and the information transmitted to the GUI
       with RUNS_LOCK:
